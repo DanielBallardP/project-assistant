@@ -1,0 +1,128 @@
+import asyncio
+import sqlite3
+from pathlib import Path
+
+import pytest
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage
+from langgraph.errors import GraphRecursionError
+
+from project_assistant import agent as agent_module
+from project_assistant.agent import build_agent
+from project_assistant.rag.answering import ABSTAIN_ANSWER
+from project_assistant.rag.store import Hit
+
+
+
+class FakeToolModel(FakeMessagesListChatModel):
+    """Plays back scripted replies. bind_tools is a no-op: the script decides."""
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+def tool_call(name: str, args: dict, call_id: str = "c1") -> AIMessage:
+    return AIMessage(
+        content="", tool_calls=[{"name": name, "args": args, "id": call_id}]
+    )
+
+
+def run(model: FakeToolModel, question: str = "Frage?", **config) -> dict:
+    agent  = build_agent(model)
+    return asyncio.run(
+        agent.ainvoke({"messages": [("user", question)]}, config=config or None)
+    )
+
+
+def tool_message(result: dict):
+    return next(m for m in result["messages"] if m.type == "tool")
+
+@pytest.fixture
+def project_db(tmp_path: Path, monkeypatch) -> Path:
+    path = tmp_path / "project.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE projekte (id TEXT PRIMARY KEY, name TEXT);"
+        "INSERT INTO projekte VALUES ('P-1', 'Alpha');"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(agent_module, "DB_PATH", path)
+    return path
+
+
+def test_agent_runs_a_tool_and_then_answers(project_db):
+    model = FakeToolModel(
+        responses=[
+            tool_call("query_database", {"sql": "SELECT name FROM projekte"}),
+            AIMessage("Es gibt das Projekt Alpha."),
+        ]
+    )
+
+    result = run(model)
+
+    assert result["messages"][-1].content == "Es gibt das Projekt Alpha."
+    assert "Alpha" in tool_message(result).content
+
+
+def test_write_attempt_is_blocked_and_reported_to_the_model(project_db):
+    model = FakeToolModel(
+        responses=[
+            tool_call("query_database", {"sql": "DELETE FROM projekte"}),
+            AIMessage("Das kann ich nicht."),
+        ]
+    )
+
+    result = run(model)
+
+    assert tool_message(result).content.startswith("ERROR: Only SELECT")
+    conn = sqlite3.connect(project_db)
+    assert conn.execute("SELECT count(*) FROM projekte").fetchone()[0] == 1
+    conn.close()
+
+
+def test_search_tool_is_bound_to_the_mitarbeiter_role(monkeypatch):
+    seen: dict = {}
+
+    async def fake_retrieve(query, *, embeddings, store, role):
+        seen.update(query=query, role=role)
+        return [
+            Hit(
+                chunk_id="DOC-1#0",
+                doc_id="DOC-1",
+                title="Titel",
+                text="Prüfdruck 24 bar.",
+                score=0.9,
+                metadata={"revision": "A", "datum": "2026-10-14"},
+            )
+        ]
+
+    monkeypatch.setattr(agent_module, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agent_module, "VectorStore", lambda *args: object())
+    model = FakeToolModel(
+        responses=[
+            tool_call("search_documents", {"query": "Prüfdruck"}),
+            AIMessage("24 bar [DOC-1]"),
+        ]
+    )
+
+    result = run(model)
+
+    assert seen == {"query": "Prüfdruck", "role": "mitarbeiter"}
+    assert "[DOC-1 |" in tool_message(result).content
+
+
+def test_endless_tool_loop_stops_at_the_recursion_limit(project_db):
+    model = FakeToolModel(
+        responses=[
+            tool_call("query_database", {"sql": "SELECT 1"}, call_id=f"c{i}")
+            for i in range(30)
+        ]
+    )
+
+    with pytest.raises(GraphRecursionError):
+        run(model, recursion_limit=6)
+
+
+def test_system_prompt_contains_the_shared_abstain_sentence():
+    assert ABSTAIN_ANSWER in agent_module.SYSTEM
