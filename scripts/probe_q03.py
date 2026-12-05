@@ -1,4 +1,5 @@
 """Usage: uv run python scripts/probe_q03.py"""
+
 import asyncio
 
 from project_assistant.config import get_settings
@@ -18,17 +19,26 @@ QUERIES = {
 
 async def main() -> None:
     settings = get_settings()
-    store = VectorStore(settings.chroma_path, settings.collection_name, settings.embedding_model)
+    store = VectorStore(
+        settings.chroma_path, settings.collection_name, settings.embedding_model
+    )
     embeddings = get_embedding_client()
     for label, query in QUERIES.items():
-        hits = await retrieve(query, embeddings=embeddings, store=store, role="projektleitung", k=15)
-        best: dict[str, tuple[int, float]] = {}  # doc_id -> (rank, score) of first appearance
+        hits = await retrieve(
+            query, embeddings=embeddings, store=store, role="projektleitung", k=15
+        )
+        best: dict[
+            str, tuple[int, float]
+        ] = {}  # doc_id -> (rank, score) of first appearance
         for hit in hits:
             best.setdefault(hit.doc_id, (len(best) + 1, hit.score))
         parts = []
         for target in TARGETS:
             rank, score = best.get(target, (None, None))
-            parts.append(f"{target}: " + (f"rank {rank} ({score:.3f})" if rank else "not in top 15"))
+            parts.append(
+                f"{target}: "
+                + (f"rank {rank} ({score:.3f})" if rank else "not in top 15")
+            )
         top = next(iter(best))
         print(f"{label:<32} | {' | '.join(parts)} | top1: {top} ({best[top][1]:.3f})")
 

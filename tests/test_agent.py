@@ -13,7 +13,6 @@ from project_assistant.rag.answering import ABSTAIN_ANSWER
 from project_assistant.rag.store import Hit
 
 
-
 class FakeToolModel(FakeMessagesListChatModel):
     """Plays back scripted replies. bind_tools is a no-op: the script decides."""
 
@@ -27,8 +26,19 @@ def tool_call(name: str, args: dict, call_id: str = "c1") -> AIMessage:
     )
 
 
-def run(model: FakeToolModel, question: str = "Frage?", **config) -> dict:
-    agent  = build_agent(model)
+def make_hit(doc_id: str = "DOC-1") -> Hit:
+    return Hit(
+        chunk_id=f"{doc_id}#0",
+        doc_id=doc_id,
+        title="Titel",
+        text="Prüfdruck 24 bar.",
+        score=0.9,
+        metadata={"revision": "A", "datum": "2026-10-14"},
+    )
+
+
+def run(model: FakeToolModel, question: str = "Frage?", build=None, **config) -> dict:
+    agent = build_agent(model, **(build or {}))
     return asyncio.run(
         agent.ainvoke({"messages": [("user", question)]}, config=config or None)
     )
@@ -36,6 +46,7 @@ def run(model: FakeToolModel, question: str = "Frage?", **config) -> dict:
 
 def tool_message(result: dict):
     return next(m for m in result["messages"] if m.type == "tool")
+
 
 @pytest.fixture
 def project_db(tmp_path: Path, monkeypatch) -> Path:
@@ -126,3 +137,66 @@ def test_endless_tool_loop_stops_at_the_recursion_limit(project_db):
 
 def test_system_prompt_contains_the_shared_abstain_sentence():
     assert ABSTAIN_ANSWER in agent_module.SYSTEM
+
+
+def test_search_tool_uses_the_role_given_by_the_server(monkeypatch):
+    seen: dict = {}
+
+    async def fake_retrieve(query, *, embeddings, store, role):
+        seen["role"] = role
+        return []
+
+    monkeypatch.setattr(agent_module, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agent_module, "VectorStore", lambda *args: object())
+    model = FakeToolModel(
+        responses=[
+            tool_call("search_documents", {"query": "x"}),
+            AIMessage("ok"),
+        ]
+    )
+
+    run(model, build={"role": "projektleitung"})
+
+    assert seen["role"] == "projektleitung"
+
+
+def test_model_cannot_escalate_its_own_role(monkeypatch):
+    seen: dict = {}
+
+    async def fake_retrieve(query, *, embeddings, store, role):
+        seen["role"] = role
+        return []
+
+    monkeypatch.setattr(agent_module, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agent_module, "VectorStore", lambda *args: object())
+    model = FakeToolModel(
+        responses=[
+            tool_call("search_documents", {"query": "x", "role": "projektleitung"}),
+            AIMessage("ok"),
+        ]
+    )
+
+    run(model, build={"role": "mitarbeiter"})
+
+    # Either the extra argument is rejected (no search happens) or it is ignored
+    # (the search runs with the server's role). It must never be used.
+    assert seen.get("role", "mitarbeiter") == "mitarbeiter"
+
+
+def test_search_results_are_collected_for_sources(monkeypatch):
+    async def fake_retrieve(query, *, embeddings, store, role):
+        return [make_hit("DOC-1"), make_hit("DOC-2")]
+
+    monkeypatch.setattr(agent_module, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agent_module, "VectorStore", lambda *args: object())
+    collected: list[Hit] = []
+    model = FakeToolModel(
+        responses=[
+            tool_call("search_documents", {"query": "x"}),
+            AIMessage("ok"),
+        ]
+    )
+
+    run(model, build={"collected_hits": collected})
+
+    assert [hit.doc_id for hit in collected] == ["DOC-1", "DOC-2"]

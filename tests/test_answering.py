@@ -1,12 +1,10 @@
-from project_assistant.config import Settings
-from project_assistant.rag import answering
 from project_assistant.rag.answering import (
     ANSWER_SYSTEM,
-    build_messages,
     build_context,
-    to_sources,
+    build_messages,
     mentioned_doc_ids,
     split_citations,
+    to_sources,
 )
 from project_assistant.rag.store import Hit
 

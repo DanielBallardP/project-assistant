@@ -1,18 +1,20 @@
 import asyncio
+from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from project_assistant.config import get_settings
-from project_assistant.llm import get_embedding_client
+from project_assistant.llm import EmbeddingClient, get_embedding_client
 from project_assistant.rag.answering import ABSTAIN_ANSWER, build_context
 from project_assistant.rag.retrieval import retrieve
-from project_assistant.rag.store import VectorStore
+from project_assistant.rag.store import Hit, VectorStore
 from project_assistant.sql_tool import QueryResult, SqlToolError, run_query
 
 DB_PATH = Path(__file__).resolve().parents[2] / "data" / "project.db"
@@ -63,54 +65,99 @@ def format_result(result: QueryResult) -> str:
     return "\n".join(lines)
 
 
-@tool
-async def search_documents(query: str) -> str:
-    """Search the project documents (test reports, work procedure specifications,
-    quality manuals). Use for questions about procedures, test results, weld
-    seams, pressures and revisions. The query should be in German."""
+def _default_store_factory() -> Callable[[], VectorStore]:
     settings = get_settings()
-    store = VectorStore(
+    return lambda: VectorStore(
         settings.chroma_path, settings.collection_name, settings.embedding_model
     )
-    hits = await retrieve(
-        query, embeddings=get_embedding_client(), store=store, role="mitarbeiter"
-    )
-    return build_context(hits) or "No documents found."
 
 
-@tool
-async def query_database(sql: str) -> str:
-    """Run ONE read-only SQLite SELECT query on the project database (customers,
-    projects, booked hours, material, open items). Use for numbers, sums and lists."""
-    try:
-        result = await asyncio.to_thread(run_query, sql, db_path=DB_PATH)
-    except SqlToolError as exc:
-        return f"ERROR: {exc}"  # the model can read this and correct itself
-    return format_result(result)
+def make_tools(
+    role: str,
+    *,
+    embeddings: EmbeddingClient | None = None,
+    store_factory: Callable[[], VectorStore] | None = None,
+    db_path: Path | None = None,
+    collected_hits: list[Hit] | None = None,
+) -> list:
+    """Create the two tools for ONE request.
 
+    The role is fixed here, on the server: the model can only pass a search
+    query, never a role. collected_hits receives every chunk the document search
+    returns, so the endpoint can show sources and citations afterwards.
+    """
+    embedding_client = embeddings or get_embedding_client()
+    make_store = store_factory or _default_store_factory()
+    database = db_path or DB_PATH
 
-TOOLS = [search_documents, query_database]
-
-
-def build_agent(llm: BaseChatModel | None = None):
-    """Build the graph: agent -> (tools -> agent)* -> end."""
-    if llm is None:
-        settings = get_settings()
-        llm = ChatOpenAI(
-            base_url=settings.llm_base_url,
-            api_key="not-needed",
-            model=settings.llm_model,
-            timeout=600,
+    @tool
+    async def search_documents(query: str) -> str:
+        """Search the project documents (test reports, work procedure
+        specifications, quality manuals). Use for questions about procedures,
+        test results, weld seams, pressures and revisions. The query should be
+        in German."""
+        hits = await retrieve(
+            query, embeddings=embedding_client, store=make_store(), role=role
         )
-    llm_with_tools = llm.bind_tools(TOOLS)
+        if collected_hits is not None:
+            collected_hits.extend(hits)
+        return build_context(hits) or "No documents found."
+
+    @tool
+    async def query_database(sql: str) -> str:
+        """Run ONE read-only SQLite SELECT query on the project database
+        (customers, projects, booked hours, material, open items). Use for
+        numbers, sums and lists."""
+        try:
+            result = await asyncio.to_thread(run_query, sql, db_path=database)
+        except SqlToolError as exc:
+            return f"ERROR: {exc}"  # the model can read this and correct itself
+        return format_result(result)
+
+    return [search_documents, query_database]
+
+
+@lru_cache
+def get_chat_model() -> BaseChatModel:
+    """Shared chat model for the agent (same reasoning as the other cached clients)."""
+    settings = get_settings()
+    return ChatOpenAI(
+        base_url=settings.llm_base_url,
+        api_key="not-needed",
+        model=settings.llm_model,
+        timeout=600,
+    )
+
+
+def build_agent(
+    llm: BaseChatModel | None = None,
+    role: str = "mitarbeiter",
+    *,
+    embeddings: EmbeddingClient | None = None,
+    store_factory: Callable[[], VectorStore] | None = None,
+    db_path: Path | None = None,
+    collected_hits: list[Hit] | None = None,
+):
+    """Build the graph for one request: agent -> (tools -> agent)* -> end."""
+    tools = make_tools(
+        role,
+        embeddings=embeddings,
+        store_factory=store_factory,
+        db_path=db_path,
+        collected_hits=collected_hits,
+    )
+    chat_model = llm if llm is not None else get_chat_model()
+    llm_with_tools = chat_model.bind_tools(tools)
 
     async def agent(state: MessagesState) -> dict:
-        reply = await llm_with_tools.ainvoke([SystemMessage(SYSTEM), *state["messages"]])
+        reply = await llm_with_tools.ainvoke(
+            [SystemMessage(SYSTEM), *state["messages"]]
+        )
         return {"messages": [reply]}
 
     graph = StateGraph(MessagesState)
     graph.add_node("agent", agent)
-    graph.add_node("tools", ToolNode(TOOLS))
+    graph.add_node("tools", ToolNode(tools))
     graph.add_edge(START, "agent")
     graph.add_conditional_edges("agent", tools_condition)
     graph.add_edge("tools", "agent")

@@ -1,4 +1,5 @@
 """Usage: uv run python scripts/raw_stream.py "Welchen Umsatz hatte die Firma 2025?" [role]"""
+
 import asyncio
 import sys
 
@@ -13,8 +14,12 @@ from project_assistant.rag.store import VectorStore
 
 async def main(question: str, role: str) -> None:
     settings = get_settings()
-    store = VectorStore(settings.chroma_path, settings.collection_name, settings.embedding_model)
-    hits = await retrieve(question, embeddings=get_embedding_client(), store=store, role=role, k=4)
+    store = VectorStore(
+        settings.chroma_path, settings.collection_name, settings.embedding_model
+    )
+    hits = await retrieve(
+        question, embeddings=get_embedding_client(), store=store, role=role, k=4
+    )
     messages = build_messages(question, hits)
 
     client = AsyncOpenAI(base_url=settings.llm_base_url, api_key="not-needed")
@@ -31,7 +36,9 @@ async def main(question: str, role: str) -> None:
         reasoning = (delta.model_extra or {}).get("reasoning_content")
         if delta.content or reasoning:
             i += 1
-            print(f"{i:>3} content={ascii(delta.content):<40} reasoning={ascii(reasoning)}")
+            print(
+                f"{i:>3} content={delta.content!a:<40} reasoning={reasoning!a}"
+            )
 
 
 asyncio.run(main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "mitarbeiter"))

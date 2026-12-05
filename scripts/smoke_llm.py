@@ -1,4 +1,5 @@
 """Usage: uv run python scripts/smoke_llm.py [--runs 5]"""
+
 import argparse
 import asyncio
 import re
@@ -43,7 +44,9 @@ async def main(runs: int) -> None:
         is_exact = text.strip() == ABSTAIN
         clean += is_clean
         exact += is_exact
-        print(f"run {n}: clean={is_clean} exact_abstain={is_exact} raw={ascii(text)[:90]}")
+        print(
+            f"run {n}: clean={is_clean} exact_abstain={is_exact} raw={ascii(text)[:90]}"
+        )
     print(f"\n{settings.llm_model}: clean {clean}/{runs}, exact abstain {exact}/{runs}")
 
 

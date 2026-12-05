@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from project_assistant.config import Settings, get_settings
 from project_assistant.llm import StreamDelta, get_embedding_client, get_llm_client
 from project_assistant.main import create_app, get_http_client, get_vector_store_factory
-from project_assistant.rag.store import Hit
 from project_assistant.rag.answering import ABSTAIN_ANSWER
+from project_assistant.rag.store import Hit
 
 main_module = import_module("project_assistant.main")
 
@@ -66,7 +66,7 @@ class ScriptedLLM:
         yield StreamDelta(text=self.answer)
 
 
-def install_fake_rag(app, store = None):
+def install_fake_rag(app, store=None):
     if store is None:
         store = FakeVectorStore()
     app.dependency_overrides[get_embedding_client] = FakeEmbeddings
@@ -339,25 +339,19 @@ def test_chat_stream_emits_citations_for_documents_the_answer_cites():
 def test_chat_stream_marks_abstain_answer_without_citations():
     response = post_question(ScriptedLLM(ABSTAIN_ANSWER))
 
-    assert (
-        'event: citations\ndata: {"cited": [], "abstained": true}' in response.text
-    )
+    assert 'event: citations\ndata: {"cited": [], "abstained": true}' in response.text
 
 
 def test_chat_stream_answer_without_citation_is_not_an_abstain():
     response = post_question(ScriptedLLM("Irgendeine Antwort."))
 
-    assert (
-        'event: citations\ndata: {"cited": [], "abstained": false}' in response.text
-    )
+    assert 'event: citations\ndata: {"cited": [], "abstained": false}' in response.text
 
 
 def test_chat_stream_ignores_cited_ids_that_were_never_retrieved():
     response = post_question(ScriptedLLM("Laut [XX-9] ist das so."))
 
-    assert (
-        'event: citations\ndata: {"cited": [], "abstained": false}' in response.text
-    )
+    assert 'event: citations\ndata: {"cited": [], "abstained": false}' in response.text
 
 
 def test_chat_stream_without_hits_abstains_and_never_calls_the_llm():
@@ -368,9 +362,7 @@ def test_chat_stream_without_hits_abstains_and_never_calls_the_llm():
     assert llm.received == []
     assert 'event: sources\ndata: {"sources": []}' in response.text
     assert f'data: {{"token": "{ABSTAIN_ANSWER}"}}' in response.text
-    assert (
-        'event: citations\ndata: {"cited": [], "abstained": true}' in response.text
-    )
+    assert 'event: citations\ndata: {"cited": [], "abstained": true}' in response.text
     assert "event: done\ndata: {}\n\n" in response.text
 
 

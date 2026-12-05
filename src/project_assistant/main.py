@@ -20,7 +20,12 @@ from project_assistant.llm import (
     get_embedding_client,
     get_llm_client,
 )
-from project_assistant.rag.answering import ABSTAIN_ANSWER, build_messages, split_citations, to_sources
+from project_assistant.rag.answering import (
+    ABSTAIN_ANSWER,
+    build_messages,
+    split_citations,
+    to_sources,
+)
 from project_assistant.rag.retrieval import retrieve
 from project_assistant.rag.store import VectorStore
 

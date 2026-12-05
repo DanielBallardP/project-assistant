@@ -16,7 +16,8 @@ def read_rows(table: str) -> list[dict]:
     with (CSV_DIR / f"{table}.csv").open(encoding="utf-8", newline="") as file:
         # An empty CSV cell means NULL (for example offene_punkte.faellig_am).
         return [
-            {key: value or None for key, value in row.items()} for row in csv.DictReader(file)
+            {key: value or None for key, value in row.items()}
+            for row in csv.DictReader(file)
         ]
 
 

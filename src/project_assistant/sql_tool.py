@@ -5,12 +5,11 @@ from typing import Any
 
 from pydantic import BaseModel
 
-
 _ALLOWED_ACTIONS = {
     sqlite3.SQLITE_SELECT,
     sqlite3.SQLITE_READ,
     sqlite3.SQLITE_FUNCTION,
-    sqlite3.SQLITE_RECURSIVE
+    sqlite3.SQLITE_RECURSIVE,
 }
 
 
@@ -29,11 +28,7 @@ def authorizer(action, arg1, arg2, db_name, source) -> int:
 
 
 def run_query(
-    sql: str,
-    *,
-    db_path: Path,
-    max_rows: int = 50,
-    timeout_s: float = 2.0
+    sql: str, *, db_path: Path, max_rows: int = 50, timeout_s: float = 2.0
 ) -> QueryResult:
     statement = sql.strip().rstrip(";").strip()
     if not statement.lower().startswith(("select", "with")):

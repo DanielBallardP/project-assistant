@@ -73,7 +73,10 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "sql": {"type": "string", "description": "A single SELECT statement"}
+                    "sql": {
+                        "type": "string",
+                        "description": "A single SELECT statement",
+                    }
                 },
                 "required": ["sql"],
             },
@@ -94,8 +97,10 @@ CASES = [
         r"24",
     ),
     (
-        "Welchen Prüfdruck hatte Strang A und wie viele Stunden hat "
-        "Peter Gruber auf P-2041 gebucht?",
+        (
+            "Welchen Prüfdruck hatte Strang A und wie viele Stunden hat "
+            "Peter Gruber auf P-2041 gebucht?"
+        ),
         {"search_documents", "query_database"},
         r"24.*54[.,]5|54[.,]5.*24",
     ),
@@ -203,7 +208,7 @@ async def run_case(
     ok = (
         set(called) == expected_tools
         and bad_arguments == 0
-        and bool(re.search(answer_pattern, answer, re.S))
+        and bool(re.search(answer_pattern, answer, re.DOTALL))
     )
     print(f"  answer: {answer or '(none)'}")
     print(
@@ -228,11 +233,12 @@ async def main() -> None:
             continue
         print(f"\n=== Q{number}: {question}")
         results.append(
-            await run_case(client, settings.llm_model, question, expected_tools, pattern)
+            await run_case(
+                client, settings.llm_model, question, expected_tools, pattern
+            )
         )
     print(f"\n{sum(results)}/{len(results)} passed")
 
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
