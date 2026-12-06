@@ -36,9 +36,7 @@ async def main(question: str, role: str) -> None:
         reasoning = (delta.model_extra or {}).get("reasoning_content")
         if delta.content or reasoning:
             i += 1
-            print(
-                f"{i:>3} content={delta.content!a:<40} reasoning={reasoning!a}"
-            )
+            print(f"{i:>3} content={delta.content!a:<40} reasoning={reasoning!a}")
 
 
 asyncio.run(main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "mitarbeiter"))

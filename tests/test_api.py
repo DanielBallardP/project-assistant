@@ -1,10 +1,15 @@
+import sqlite3
 from collections.abc import AsyncIterator
 from importlib import import_module
 
 import httpx
 import openai
 from fastapi.testclient import TestClient
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage
 
+from project_assistant import agent as agent_module
+from project_assistant.agent import get_chat_model
 from project_assistant.config import Settings, get_settings
 from project_assistant.llm import StreamDelta, get_embedding_client, get_llm_client
 from project_assistant.main import create_app, get_http_client, get_vector_store_factory
@@ -72,6 +77,30 @@ def install_fake_rag(app, store=None):
     app.dependency_overrides[get_embedding_client] = FakeEmbeddings
     app.dependency_overrides[get_vector_store_factory] = lambda: lambda: store
     return store
+
+
+class FakeToolModel(FakeMessagesListChatModel):
+    """Plays back scripted replies. bind_tools is a no-op: the script decides."""
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+def tool_call(name: str, args: dict, call_id: str = "c1") -> AIMessage:
+    return AIMessage(
+        content="", tool_calls=[{"name": name, "args": args, "id": call_id}]
+    )
+
+
+def post_agent(model, *, role: str | None = None):
+    app = create_app()
+    app.dependency_overrides[get_chat_model] = lambda: model
+    store = install_fake_rag(app)
+    headers = {"X-Demo-Role": role} if role else {}
+    response = TestClient(app).post(
+        "/agent/stream", json={"message": "Hallo"}, headers=headers
+    )
+    return response, store
 
 
 def test_health_returns_ok():
@@ -384,3 +413,134 @@ def test_chat_stream_hides_unexpected_llm_errors_from_the_client():
     assert "secret internals" not in response.text
     assert "event: citations" not in response.text
     assert "event: done" not in response.text
+
+
+def test_agent_stream_emits_steps_sources_answer_and_citations_in_order():
+    model = FakeToolModel(
+        responses=[
+            tool_call("search_documents", {"query": "Prüfdruck"}),
+            AIMessage("Der Prüfdruck war 24 bar [DOC-1]."),
+        ]
+    )
+
+    response, _ = post_agent(model)
+    text = response.text
+
+    assert response.status_code == 200
+    assert 'event: tool\ndata: {"name": "search_documents", "status": "start"}' in text
+    assert 'event: tool\ndata: {"name": "search_documents", "status": "done"}' in text
+    answer = 'data: {"token": "Der Prüfdruck war 24 bar [DOC-1]."}'
+    assert (
+        text.index("event: sources")
+        < text.index(answer)
+        < text.index("event: citations")
+        < text.index("event: done")
+    )
+    assert 'event: citations\ndata: {"cited": ["DOC-1"], "abstained": false}' in text
+
+
+def test_agent_stream_searches_as_mitarbeiter_by_default():
+    model = FakeToolModel(
+        responses=[tool_call("search_documents", {"query": "x"}), AIMessage("ok")]
+    )
+
+    _, store = post_agent(model)
+
+    assert store.query_args["where"] == {
+        "$and": [
+            {"vertraulichkeit": {"$in": ["intern"]}},
+            {"is_current": True},
+        ]
+    }
+
+
+def test_agent_stream_passes_the_demo_role_to_the_search():
+    model = FakeToolModel(
+        responses=[tool_call("search_documents", {"query": "x"}), AIMessage("ok")]
+    )
+
+    _, store = post_agent(model, role="projektleitung")
+
+    assert store.query_args["where"] == {
+        "$and": [
+            {"vertraulichkeit": {"$in": ["intern", "vertraulich"]}},
+            {"is_current": True},
+        ]
+    }
+
+
+def test_agent_stream_rejects_unknown_demo_role():
+    model = FakeToolModel(responses=[AIMessage("darf nicht laufen")])
+
+    response, store = post_agent(model, role="admin")
+
+    assert response.status_code == 422
+    assert store.query_args is None
+
+
+def test_agent_stream_abstain_answer_has_no_sources_or_citations():
+    model = FakeToolModel(responses=[AIMessage(ABSTAIN_ANSWER)])
+
+    response, _ = post_agent(model)
+    text = response.text
+
+    assert "event: tool" not in text
+    assert 'event: sources\ndata: {"sources": []}' in text
+    assert f'data: {{"token": "{ABSTAIN_ANSWER}"}}' in text
+    assert 'event: citations\ndata: {"cited": [], "abstained": true}' in text
+
+
+def test_agent_stream_sql_only_question_has_no_sources(tmp_path, monkeypatch):
+    db = tmp_path / "project.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE projekte (id TEXT); INSERT INTO projekte VALUES ('P-1');"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(agent_module, "DB_PATH", db)
+    model = FakeToolModel(
+        responses=[
+            tool_call("query_database", {"sql": "SELECT count(*) FROM projekte"}),
+            AIMessage("Es gibt 1 Projekt."),
+        ]
+    )
+
+    response, _ = post_agent(model)
+    text = response.text
+
+    assert 'event: tool\ndata: {"name": "query_database", "status": "done"}' in text
+    assert 'event: sources\ndata: {"sources": []}' in text
+    assert 'event: citations\ndata: {"cited": [], "abstained": false}' in text
+
+
+def test_agent_stream_hides_failures_from_the_client(monkeypatch):
+    def broken_build_agent(*args, **kwargs):
+        raise RuntimeError("secret internals")
+
+    monkeypatch.setattr(main_module, "build_agent", broken_build_agent)
+
+    response, _ = post_agent(FakeToolModel(responses=[AIMessage("x")]))
+    text = response.text
+
+    assert (
+        'data: {"error": "The language model could not generate a response."}' in text
+    )
+    assert "secret internals" not in text
+    assert "event: done" not in text
+
+
+def test_agent_stream_reports_the_step_limit(monkeypatch):
+    monkeypatch.setattr(main_module, "AGENT_RECURSION_LIMIT", 4)
+    model = FakeToolModel(
+        responses=[
+            tool_call("search_documents", {"query": "x"}, call_id=f"c{i}")
+            for i in range(30)
+        ]
+    )
+
+    response, _ = post_agent(model)
+    text = response.text
+
+    assert "The assistant needed too many steps to answer this question." in text
+    assert "event: done" not in text

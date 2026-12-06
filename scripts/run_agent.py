@@ -29,7 +29,9 @@ async def main(question: str) -> None:
                     else:
                         content = str(message.content)
                         if message.name == "search_documents":
-                            ids = re.findall(r"^\[([^\s|\]]+) \|", content, re.MULTILINE)
+                            ids = re.findall(
+                                r"^\[([^\s|\]]+) \|", content, re.MULTILINE
+                            )
                             print(f"[tools] search_documents -> {ids}")
                         else:
                             print(f"[tools] {message.name}: {content[:120]!r}")

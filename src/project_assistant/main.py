@@ -9,9 +9,12 @@ import openai
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from langchain_core.language_models import BaseChatModel
+from langgraph.errors import GraphRecursionError
 from pydantic import BaseModel, Field
 
 from project_assistant import prompts
+from project_assistant.agent import build_agent, get_chat_model
 from project_assistant.config import Settings, get_settings
 from project_assistant.llm import (
     ChatMessage,
@@ -27,13 +30,15 @@ from project_assistant.rag.answering import (
     to_sources,
 )
 from project_assistant.rag.retrieval import retrieve
-from project_assistant.rag.store import VectorStore
+from project_assistant.rag.store import Hit, VectorStore
 
 STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
 
 RETRIEVAL_ERROR = "Document retrieval failed. Please try again."
 LLM_ERROR = "The language model could not generate a response."
+AGENT_LIMIT_ERROR = "The assistant needed too many steps to answer this question."
+AGENT_RECURSION_LIMIT = 12
 
 
 def sse(event: str | None, data: dict) -> str:
@@ -200,6 +205,80 @@ def create_app() -> FastAPI:
                     "cited": cited,
                     "abstained": not cited and ABSTAIN_ANSWER in answer,
                 },
+            )
+            yield sse("done", {})
+
+        return StreamingResponse(event_source(), media_type="text/event-stream")
+
+    @app.post("/agent/stream")
+    async def agent_stream(
+        request: ChatRequest,
+        chat_model: Annotated[BaseChatModel, Depends(get_chat_model)],
+        embeddings: Annotated[EmbeddingClient, Depends(get_embedding_client)],
+        store_factory: Annotated[
+            Callable[[], VectorStore], Depends(get_vector_store_factory)
+        ],
+        # Temporary only, like in /chat/stream: to be replaced with the Entra role later.
+        role: Annotated[
+            Literal["mitarbeiter", "projektleitung"],
+            Header(alias="X-Demo-Role"),
+        ] = "mitarbeiter",
+    ) -> StreamingResponse:
+        async def event_source() -> AsyncIterator[str]:
+            collected_hits: list[Hit] = []
+            answer = ""
+            try:
+                agent = build_agent(
+                    chat_model,
+                    role,
+                    embeddings=embeddings,
+                    store_factory=store_factory,
+                    collected_hits=collected_hits,
+                )
+                async for update in agent.astream(
+                    {"messages": [("user", request.message)]},
+                    config={"recursion_limit": AGENT_RECURSION_LIMIT},
+                    stream_mode="updates",
+                ):
+                    for node, payload in update.items():
+                        for message in payload["messages"]:
+                            if node == "tools":
+                                yield sse(
+                                    "tool", {"name": message.name, "status": "done"}
+                                )
+                            elif message.tool_calls:
+                                for call in message.tool_calls:
+                                    yield sse(
+                                        "tool",
+                                        {"name": call["name"], "status": "start"},
+                                    )
+                            elif isinstance(message.content, str):
+                                answer = message.content.strip()
+            except GraphRecursionError:
+                logger.exception("Agent stopped at the recursion limit")
+                yield sse("error", {"error": AGENT_LIMIT_ERROR})
+                return
+            except Exception:
+                logger.exception("Agent run failed")
+                yield sse("error", {"error": LLM_ERROR})
+                return
+
+            if not answer:
+                logger.error("Agent finished without an answer")
+                yield sse("error", {"error": LLM_ERROR})
+                return
+
+            yield sse(
+                "sources",
+                {"sources": [s.model_dump() for s in to_sources(collected_hits)]},
+            )
+            yield sse(None, {"token": answer})
+            cited, unknown = split_citations(answer, collected_hits)
+            if unknown:
+                logger.warning("Answer cites documents never retrieved: %s", unknown)
+            yield sse(
+                "citations",
+                {"cited": cited, "abstained": not cited and ABSTAIN_ANSWER in answer},
             )
             yield sse("done", {})
 
