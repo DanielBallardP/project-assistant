@@ -10,6 +10,22 @@
   <main>
     <h1>Projektassistent</h1>
     <div id="log" aria-live="polite"></div>
+        <div class="options">
+      <label>
+        Modus
+        <select id="mode">
+          <option value="agent">Agent (Dokumente + Datenbank)</option>
+          <option value="rag">Nur Dokumente (RAG)</option>
+        </select>
+      </label>
+      <label>
+        Demo-Rolle
+        <select id="role">
+          <option value="mitarbeiter">Mitarbeiter</option>
+          <option value="projektleitung">Projektleitung</option>
+        </select>
+      </label>
+    </div>
     <form id="chat-form">
       <textarea id="message" rows="2" maxlength="4000"
         placeholder="Frage stellen …" required></textarea>

@@ -3,6 +3,15 @@ const input = document.querySelector("#message");
 const log = document.querySelector("#log");
 const sendBtn = document.querySelector("#send");
 const stopBtn = document.querySelector("#stop");
+const modeSelect = document.querySelector("#mode");
+const roleSelect = document.querySelector("#role");
+
+const ENDPOINTS = { agent: "/agent/stream", rag: "/chat/stream" };
+const TOOL_LABELS = {
+  search_documents: "Suche in Dokumenten …",
+  query_database: "Frage die Datenbank …",
+};
+
 let controller = null;
 let nextSourceChipId = 0;
 
@@ -130,9 +139,18 @@ form.addEventListener("submit", async (e) => {
 
   addMessage("user", message);
   input.value = "";
-  const answer = addMessage("assistant thinking");
+  const answer = addMessage("assistant");
+  const statusElement = document.createElement("div");
+  statusElement.className = "status";
   const answerTextElement = document.createElement("div");
-  answer.append(answerTextElement);
+  answer.append(statusElement, answerTextElement);
+  const runningTools = new Set();
+  const renderStatus = () => {
+    statusElement.textContent = runningTools.size
+      ? [...runningTools].map((name) => TOOL_LABELS[name] ?? `${name} …`).join(" ")
+      : "Denkt nach …";
+  };
+  renderStatus();
   const sourcesElement = document.createElement("div");
   sourcesElement.className = "sources";
   const sourceChips = new Map();
@@ -140,15 +158,23 @@ form.addEventListener("submit", async (e) => {
   let reasoningDetails = null;
   let reasoningText = null;
   let sawDone = false;
+
+  const endpoint = ENDPOINTS[modeSelect.value] ?? ENDPOINTS.agent;
+  const demoRole = roleSelect.value;
   controller = new AbortController();
   sendBtn.disabled = true;
   stopBtn.hidden = false;
   input.disabled = true;
+  modeSelect.disabled = true;
+  roleSelect.disabled = true;
 
   try {
-    const response = await fetch("/chat/stream", {
+    const response = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Demo-Role": demoRole,
+      },
       body: JSON.stringify({ message }),
       signal: controller.signal,
     });
@@ -162,6 +188,13 @@ form.addEventListener("submit", async (e) => {
       }
       if (event === "done") {
         sawDone = true;
+        continue;
+      }
+      if (event === "tool" && typeof data.name === "string") {
+        if (data.status === "start") runningTools.add(data.name);
+        else runningTools.delete(data.name);
+        renderStatus();
+        log.scrollTop = log.scrollHeight;
         continue;
       }
       if (event === "citations") {
@@ -213,7 +246,7 @@ form.addEventListener("submit", async (e) => {
         continue;
       }
       if (event === "message" && typeof data.token === "string") {
-        answer.classList.remove("thinking");
+        statusElement.remove();
         if (reasoningDetails) reasoningDetails.open = false;
         answerText += data.token;
         renderAnswerText(answerTextElement, answerText, sourceChips);
@@ -232,7 +265,9 @@ form.addEventListener("submit", async (e) => {
     sendBtn.disabled = false;
     stopBtn.hidden = true;
     input.disabled = false;
-    answer.classList.remove("thinking");
+    modeSelect.disabled = false;
+    roleSelect.disabled = false;
+    statusElement.remove();
     if (!answerText) answer.remove();
     input.focus();
   }
