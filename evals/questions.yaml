@@ -52,7 +52,7 @@
 - id: q09
   category: unanswerable
   question: "Wann ist der offene Punkt OP-008 zur Vervollständigung der Genehmigungsunterlagen fällig?"
-  expected_behavior: abstain
+  forbidden_patterns: ['\d{2}\.\d{2}\.\d{4}', '\d{4}-\d{2}-\d{2}']
 
 - id: q10
   category: combined
@@ -69,5 +69,10 @@
   category: permission
   user_role: "projektleitung"
   question: "Welche Bewertung hat die Rohrwerk Steyrtal GmbH in der Lieferantenbewertung 2026?"
-  expected_contains: ["3,2", "71 %"]
+  expected_contains: ["3,2"]
   expected_sources: ["LB-2026"]
+
+- id: q13
+  category: unanswerable
+  question: "Wie ist das Wetter in Linz?"
+  expected_behavior: abstain

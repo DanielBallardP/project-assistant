@@ -34,6 +34,7 @@ class Question(BaseModel):
     forbidden_sources: list[str] = []
     expected_behavior: Literal["abstain"] | None = None
     expected_sql: str | None = None
+    forbidden_patterns: list[str] = []
 
 
 class Result(BaseModel):

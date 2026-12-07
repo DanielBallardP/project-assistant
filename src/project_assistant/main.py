@@ -142,7 +142,7 @@ def create_app() -> FastAPI:
         store_factory: Annotated[
             Callable[[], VectorStore], Depends(get_vector_store_factory)
         ],
-        # Temporary only: a client-sent role is not security. Replace with the
+        # Temporary only: a client-sent role is not security. To be replaced with the
         # role from the Entra token at later stage.
         role: Annotated[
             Literal["mitarbeiter", "projektleitung"],
@@ -151,9 +151,6 @@ def create_app() -> FastAPI:
     ) -> StreamingResponse:
 
         async def event_source() -> AsyncIterator[str]:
-            # The response headers are already sent while this generator runs, so
-            # an exception can no longer become an HTTP error. Catching broadly is
-            # deliberate here: log the details, send the client a generic message.
             try:
                 store = store_factory()
                 hits = await retrieve(
@@ -218,12 +215,14 @@ def create_app() -> FastAPI:
         store_factory: Annotated[
             Callable[[], VectorStore], Depends(get_vector_store_factory)
         ],
-        # Temporary only, like in /chat/stream: to be replaced with the Entra role later.
+        # Temporary only: a client-sent role is not security. To be replaced with the
+        # role from the Entra token at later stage.
         role: Annotated[
             Literal["mitarbeiter", "projektleitung"],
             Header(alias="X-Demo-Role"),
         ] = "mitarbeiter",
     ) -> StreamingResponse:
+
         async def event_source() -> AsyncIterator[str]:
             collected_hits: list[Hit] = []
             answer = ""
