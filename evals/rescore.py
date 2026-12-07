@@ -69,9 +69,7 @@ def main() -> None:
         encoding="utf-8",
     )
 
-    before = {
-        (r["question_id"], r["mode"], r["run"]): r["passed"] for r in records
-    }
+    before = {(r["question_id"], r["mode"], r["run"]): r["passed"] for r in records}
     print("Changed verdicts:")
     changed = 0
     for record in updated:
