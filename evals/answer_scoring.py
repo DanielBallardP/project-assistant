@@ -1,5 +1,6 @@
 """Scoring of full answers. Pure functions: no LLM, no network, no database."""
 
+import json
 import re
 from typing import Any
 
@@ -48,6 +49,22 @@ def collect_run(events: list[tuple[str, dict[str, Any]]]) -> RunResult:
             run.completed = True
     run.answer = "".join(tokens).strip()
     return run
+
+
+def parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse a complete Server-Sent Events body into (event, data) pairs."""
+    events: list[tuple[str, dict[str, Any]]] = []
+    for frame in text.replace("\r\n", "\n").split("\n\n"):
+        event = "message"
+        data_lines: list[str] = []
+        for line in frame.split("\n"):
+            if line.startswith("event:"):
+                event = line[len("event:") :].strip() or "message"
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:") :].lstrip())
+        if data_lines:
+            events.append((event, json.loads("\n".join(data_lines))))
+    return events
 
 
 def normalize(text: str) -> str:

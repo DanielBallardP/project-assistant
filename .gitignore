@@ -15,3 +15,4 @@ data/chroma/
 raw_*.txt
 body.json
 data/project.db
+evals/results/

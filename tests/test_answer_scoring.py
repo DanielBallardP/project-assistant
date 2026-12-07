@@ -6,6 +6,7 @@ from evals.answer_scoring import (
     collect_run,
     normalize,
     numeric_cells,
+    parse_sse,
     score_answer,
 )
 from evals.retrieval_eval import Question
@@ -142,3 +143,42 @@ def test_dates_do_not_break_number_extraction():
 
 def test_numeric_cells_ignores_text_null_and_booleans():
     assert numeric_cells([["OP-001", 3, None, 2.5, True]]) == [3.0, 2.5]
+
+
+def test_parse_sse_reads_events_and_default_message_event():
+    body = (
+        'event: tool\ndata: {"name": "search_documents", "status": "start"}\n\n'
+        'data: {"token": "Prüfdruck 24 bar"}\n\n'
+        "event: done\ndata: {}\n\n"
+    )
+
+    assert parse_sse(body) == [
+        ("tool", {"name": "search_documents", "status": "start"}),
+        ("message", {"token": "Prüfdruck 24 bar"}),
+        ("done", {}),
+    ]
+
+
+def test_parse_sse_ignores_empty_frames_and_handles_crlf():
+    assert parse_sse("event: done\r\ndata: {}\r\n\r\n\r\n") == [("done", {})]
+
+
+def test_a_recorded_agent_stream_scores_as_passed():
+    body = (
+        'event: tool\ndata: {"name": "search_documents", "status": "start"}\n\n'
+        'event: tool\ndata: {"name": "search_documents", "status": "done"}\n\n'
+        'event: sources\ndata: {"sources": [{"doc_id": "PP-2041-A"}, {"doc_id": "QH-001"}]}\n\n'
+        'data: {"token": "Der Prüfdruck für Strang A betrug 24 bar [PP-2041-A]."}\n\n'
+        'event: citations\ndata: {"cited": ["PP-2041-A"], "abstained": false}\n\n'
+        "event: done\ndata: {}\n\n"
+    )
+    q = make_question(
+        expected_contains=["24 bar"],
+        expected_sources=["PP-2041-A"],
+        forbidden_sources=["LB-2026"],
+    )
+
+    run = collect_run(parse_sse(body))
+
+    assert failed(score_answer(q, run)) == []
+    assert run.tools == ["search_documents"]
