@@ -19,6 +19,8 @@ flowchart LR
     SQL --> DB[("SQLite<br/>read-only")]
 ```
 
+A more comprehensive diagram can be viewed here: https://gitdiagram.com/danielballardp/project-assistant
+
 Two modes share one UI:
 
 - **Agent** (`POST /agent/stream`): a LangGraph agent decides per question whether to search documents, query the database, or both.
