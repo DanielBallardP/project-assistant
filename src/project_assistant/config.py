@@ -1,5 +1,7 @@
 from functools import lru_cache
+from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,19 +13,74 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Project Assistant"
+
+    # LLM settings
     llm_base_url: str = "http://localhost:1234/v1"
     llm_model: str = "google/gemma-4-12b-qat"
     reasoning_level: str = "high"
 
+    # Embedding settings
     embedding_model: str = "text-embedding-bge-m3"
     embedding_query_prefix: str = ""
     embedding_document_prefix: str = ""
 
+    # RAG settings
     chroma_path: str = "data/chroma"
     collection_name: str = "docs"
 
+    # Chunking strategy settings
     chunk_min_chars: int = 250
     chunk_max_chars: int = 900
+
+    # Auth settings
+    auth_mode: Literal["demo", "entra"] = "demo"
+    entra_tenant_id: str = ""
+    entra_client_id: str = ""
+    entra_audience: str = ""  # defaults to entra_client_id (v2.0 token aud)
+    entra_api_scope: str = ""  # defaults to api://<entra_client_id>/access_as_user
+    entra_issuer: str = ""  # optional override (e.g. for scripts/mock_oidc.py)
+    entra_jwks_uri: str = ""  # optional override (e.g. for scripts/mock_oidc.py)
+    entra_dev_token_url: str = (
+        ""  # optional local mock_oidc.py token endpoint for UI switcher
+    )
+
+    @model_validator(mode="after")
+    def validate_auth_settings(self) -> "Settings":
+        if self.auth_mode == "entra":
+            if not self.entra_client_id:
+                raise ValueError(
+                    "PA_ENTRA_CLIENT_ID is required when PA_AUTH_MODE=entra"
+                )
+            has_overrides = bool(self.entra_issuer and self.entra_jwks_uri)
+            if not self.entra_tenant_id and not has_overrides:
+                raise ValueError(
+                    "Set PA_ENTRA_TENANT_ID or both PA_ENTRA_ISSUER and "
+                    "PA_ENTRA_JWKS_URI) when PA_AUTH_MODE=entra"
+                )
+        return self
+
+    @property
+    def effective_entra_issuer(self) -> str:
+        if self.entra_issuer:
+            return self.entra_issuer
+        return f"https://login.microsoftonline.com/{self.entra_tenant_id}/v2.0"
+
+    @property
+    def effective_entra_jwks_uri(self) -> str:
+        if self.entra_jwks_uri:
+            return self.entra_jwks_uri
+        return (
+            f"https://login.microsoftonline.com/"
+            f"{self.entra_tenant_id}/discovery/v2.0/keys"
+        )
+
+    @property
+    def effective_entra_audience(self) -> str:
+        return self.entra_audience or self.entra_client_id
+
+    @property
+    def effective_entra_api_scope(self) -> str:
+        return self.entra_api_scope or f"api://{self.entra_client_id}/access_as_user"
 
 
 @lru_cache
