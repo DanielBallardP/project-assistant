@@ -296,7 +296,7 @@ async def get_current_user(
         raise HTTPException(
             status_code=401,
             detail=exc.detail,
-            headers={"WWW-Authenticate:", "Bearer"},
+            headers={"WWW-Authenticate": "Bearer"},
         ) from exc
     except AuthorizationError as exc:
         raise HTTPException(status_code=403, detail=exc.detail) from exc
