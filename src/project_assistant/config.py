@@ -54,7 +54,7 @@ class Settings(BaseSettings):
             has_overrides = bool(self.entra_issuer and self.entra_jwks_uri)
             if not self.entra_tenant_id and not has_overrides:
                 raise ValueError(
-                    "Set PA_ENTRA_TENANT_ID or both PA_ENTRA_ISSUER and "
+                    "Set PA_ENTRA_TENANT_ID (or both PA_ENTRA_ISSUER and "
                     "PA_ENTRA_JWKS_URI) when PA_AUTH_MODE=entra"
                 )
         return self
