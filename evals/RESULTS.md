@@ -6,7 +6,7 @@ First run: agent 32/39, plain RAG 27/39. Two agent expectations (q02, q08) asked
 
 ## Known issues
 
-- q11 (sum of booked hours): 1 of 15 agent runs hit the step limit after 300 s and returned an error, never a wrong number. 12 follow-up runs of the same question were clean. The cause is unexplained; the step limit is the safety net.
+- q11 (sum of booked hours): 1 of 15 agent runs hit the step limit after 300 s and returned an error, never a wrong number. 12 follow-up runs of the same question were clean. Later analysis showed that the cause for the failing run was unreachable database due to resource issues on the local machine; the step limit is the safety net.
 - Plain RAG cannot answer database questions (q02, q08, q11) and misses the leak report on the compound question q03. That is the reason for the agent.
 - The sample is small, so the numbers show direction, not precise rates.
 

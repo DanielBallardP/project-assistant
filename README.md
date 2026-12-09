@@ -8,15 +8,16 @@ Everything runs locally: a local LLM through LM Studio, a local vector index and
 
 ```mermaid
 flowchart LR
-    UI["Browser UI<br/>plain JavaScript"] -->|"SSE"| API["FastAPI"]
-    API --> AGENT["LangGraph agent"]
-    API -->|"plain RAG mode"| RAG
-    AGENT <--> LLM["Local LLM<br/>LM Studio"]
-    AGENT -->|"search_documents"| RAG["Retrieval"]
-    AGENT -->|"query_database"| SQL["SQL tool<br/>SELECT only"]
-    RAG --> EMB["Embeddings<br/>bge-m3"]
-    RAG --> CHROMA[("Chroma index<br/>role + revision filter")]
-    SQL --> DB[("SQLite<br/>read-only")]
+    UI["Browser UI<br/>plain JavaScript"] <-->|"POST (X-Demo-Role) / SSE"| API["FastAPI"]
+    API -->|"/agent/stream"| AGENT["LangGraph agent<br/>ChatOpenAI"]
+    API -->|"/chat/stream (plain RAG)"| RAG["Retrieval"]
+    API <-->|"plain RAG (LLMClient, if hits)"| LLM["Local LLM<br/>LM Studio"]
+    AGENT <-->|"tool loop"| LLM
+    AGENT -->|"search_documents<br/>(server-bound role)"| RAG
+    AGENT -->|"query_database"| SQL["SQL tool<br/>SELECT / WITH only"]
+    RAG --> EMB["Embeddings<br/>LM Studio (bge-m3)"]
+    RAG --> CHROMA[("Chroma index<br/>role + is_current filter")]
+    SQL --> DB[("SQLite<br/>read-only + authorizer")]
 ```
 
 A more comprehensive diagram can be viewed here: https://gitdiagram.com/danielballardp/project-assistant
