@@ -240,8 +240,6 @@ def create_app() -> FastAPI:
         store_factory: Annotated[
             Callable[[], VectorStore], Depends(get_vector_store_factory)
         ],
-        # Temporary only: a client-sent role is not security. To be replaced with the
-        # role from the Entra token at later stage.
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> StreamingResponse:
 
