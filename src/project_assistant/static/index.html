@@ -8,9 +8,22 @@
 </head>
 <body>
   <main>
-    <h1>Projektassistent</h1>
+    <header class="topbar">
+      <h1>Projektassistent</h1>
+      <div id="auth-bar" class="auth-bar" hidden>
+        <span id="auth-badge" class="auth-badge"></span>
+        <select id="dev-persona" hidden aria-label="Mock-OIDC Persona">
+          <option value="">Abgemeldet (401-Test)</option>
+          <option value="mitarbeiter">Peter Gruber (Mitarbeiter)</option>
+          <option value="projektleitung">Sabine Wimmer (Projektleitung)</option>
+          <option value="unassigned">Ohne Rolle (403-Test)</option>
+        </select>
+        <button id="login-btn" type="button" hidden>Mit Microsoft anmelden</button>
+        <button id="logout-btn" type="button" hidden>Abmelden</button>
+      </div>
+    </header>
     <div id="log" aria-live="polite"></div>
-        <div class="options">
+    <div class="options">
       <label>
         Modus
         <select id="mode">
@@ -18,7 +31,7 @@
           <option value="rag">Nur Dokumente (RAG)</option>
         </select>
       </label>
-      <label>
+      <label id="demo-role-wrapper">
         Demo-Rolle
         <select id="role">
           <option value="mitarbeiter">Mitarbeiter</option>

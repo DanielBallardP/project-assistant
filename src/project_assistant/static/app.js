@@ -1,3 +1,5 @@
+import { initAuth } from "./auth";
+
 const form = document.querySelector("#chat-form");
 const input = document.querySelector("#message");
 const log = document.querySelector("#log");
@@ -5,6 +7,12 @@ const sendBtn = document.querySelector("#send");
 const stopBtn = document.querySelector("#stop");
 const modeSelect = document.querySelector("#mode");
 const roleSelect = document.querySelector("#role");
+const demoRoleWrapper = document.querySelector("#demo-role-wrapper");
+const authBar = document.querySelector("#auth-bar");
+const authBadge = document.querySelector("#auth-badge");
+const devPersonaSelect = document.querySelector("#dev-persona");
+const loginBtn = document.querySelector("#login-btn");
+const logoutBtn = document.querySelector("#logout-btn");
 
 const ENDPOINTS = { agent: "/agent/stream", rag: "/chat/stream" };
 const TOOL_LABELS = {
@@ -14,6 +22,108 @@ const TOOL_LABELS = {
 
 let controller = null;
 let nextSourceChipId = 0;
+let auth = null;
+
+function setAuthBadge(text, state = "") {
+  authBadge.textContent = text;
+  authBadge.className = state ? `auth-badge ${state}` : "auth-badge";
+}
+
+function renderProfile(profile, fallbackName = "") {
+  if (profile.ok && profile.user) {
+    setAuthBadge(`${profile.user.name} · ${profile.user.role}`, "ok");
+  } else if (profile.status === 403) {
+    const who = fallbackName ? `${fallbackName} · ` : "";
+    setAuthBadge(`${who}Keine Rolle (403)`, "warn");
+  } else {
+    setAuthBadge("Nicht angemeldet", "");
+  }
+}
+
+async function setupAuth() {
+  try {
+    auth = await initAuth();
+  } catch (err) {
+    addMessage("error", err.message || "Auth-Initialisierung fehlgeschlagen.");
+    return;
+  }
+
+  if (auth.mode === "demo") {
+    demoRoleWrapper.hidden = false;
+    authBar.hidden = true;
+    return;
+  }
+
+  // Entra ID (real or local Mock OIDC): hide Demo-Role completely.
+  demoRoleWrapper.hidden = true;
+  authBar.hidden = false;
+
+  if (auth.mode === "mock_oidc") {
+    devPersonaSelect.hidden = false;
+    devPersonaSelect.value = "mitarbeiter";
+    try {
+      const profile = await auth.selectPersona(devPersonaSelect.value);
+      renderProfile(profile);
+    } catch (err) {
+      setAuthBadge("Mock-OIDC nicht erreichbar", "warn");
+      addMessage("error", err.message);
+    }
+
+    devPersonaSelect.addEventListener("change", async () => {
+      try {
+        const profile = await auth.selectPersona(devPersonaSelect.value);
+        renderProfile(profile);
+      } catch (err) {
+        setAuthBadge("Mock-OIDC Fehler", "warn");
+        addMessage("error", err.message);
+      }
+    });
+    return;
+  }
+
+  // Real Microsoft Entra ID (MSAL.js)
+  const syncMsalUi = async () => {
+    const signedIn = auth.isSignedIn();
+    loginBtn.hidden = signedIn;
+    logoutBtn.hidden = !signedIn;
+    if (!signedIn) {
+      setAuthBadge("Nicht angemeldet", "");
+      return;
+    }
+    try {
+      const profile = await auth.fetchProfile();
+      renderProfile(profile, auth.getAccountName());
+    } catch (err) {
+      setAuthBadge("Anmeldung prüfen", "warn");
+      addMessage("error", err.message || "Token konnte nicht abgerufen werden.");
+    }
+  };
+
+  loginBtn.addEventListener("click", async () => {
+    try {
+      const profile = await auth.login();
+      loginBtn.hidden = true;
+      logoutBtn.hidden = false;
+      renderProfile(profile, auth.getAccountName());
+    } catch (err) {
+      addMessage("error", err.message || "Microsoft-Anmeldung fehlgeschlagen.");
+    }
+  });
+
+  logoutBtn.addEventListener("click", async () => {
+    try {
+      await auth.logout();
+      await syncMsalUi();
+    } catch (err) {
+      addMessage("error", err.message || "Abmeldung fehlgeschlagen.");
+    }
+  });
+
+  await syncMsalUi();
+}
+
+setupAuth();
+
 
 function addMessage(cls, text = "") {
   const el = document.createElement("div");
@@ -169,16 +279,32 @@ form.addEventListener("submit", async (e) => {
   roleSelect.disabled = true;
 
   try {
+    const authHeaders = auth
+      ? await auth.getAuthHeaders(demoRole)
+      : { "X-Demo-Role": demoRole };
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Demo-Role": demoRole,
+        ...authHeaders,
       },
       body: JSON.stringify({ message }),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        throw new Error(
+          "Nicht angemeldet oder Sitzung abgelaufen (401). Bitte anmelden."
+        );
+      }
+      if (response.status === 403) {
+        throw new Error(
+          "Zugriff verweigert (403): Diesem Konto ist keine gültige Rolle zugewiesen."
+        );
+      }
+      throw new Error(body.detail || `HTTP ${response.status}`);
+    }
 
     for await (const { event, data } of readSse(response)) {
       if (event === "error") {
@@ -267,6 +393,7 @@ form.addEventListener("submit", async (e) => {
     input.disabled = false;
     modeSelect.disabled = false;
     roleSelect.disabled = false;
+    devPersonaSelect.disabled = true;
     statusElement.remove();
     if (!answerText) answer.remove();
     input.focus();

@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     chunk_max_chars: int = 900
 
     # Auth settings
-    auth_mode: Literal["demo", "entra"] = "demo"
+    auth_mode: Literal["demo", "entra"] = "entra"
     entra_tenant_id: str = ""
     entra_client_id: str = ""
     entra_audience: str = ""  # defaults to entra_client_id (v2.0 token aud)
