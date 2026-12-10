@@ -2,11 +2,11 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 import httpx
 import openai
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.language_models import BaseChatModel
@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from project_assistant import prompts
 from project_assistant.agent import build_agent, get_chat_model
+from project_assistant.auth import UserContext, get_current_user
 from project_assistant.config import Settings, get_settings
 from project_assistant.llm import (
     ChatMessage,
@@ -73,6 +74,14 @@ class HealthResponse(BaseModel):
     reasoning_level: str
 
 
+class AuthConfigResponse(BaseModel):
+    auth_mode: str
+    tenant_id: str | None = None
+    client_id: str | None = None
+    api_scope: str | None = None
+    dev_token_url: str | None = None
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
@@ -109,10 +118,31 @@ def create_app() -> FastAPI:
             ) from exc
         return [model["id"] for model in response.json()["data"]]
 
+    @app.get("/auth/config")
+    def auth_config(
+        settings: Annotated[Settings, Depends(get_settings)],
+    ) -> AuthConfigResponse:
+        if settings.auth_mode == "demo":
+            return AuthConfigResponse(auth_mode="demo")
+        return AuthConfigResponse(
+            auth_mode="entra",
+            tenant_id=settings.entra_tenant_id or None,
+            client_id=settings.entra_client_id or None,
+            api_scope=settings.effective_entra_api_scope or None,
+            dev_token_url=settings.entra_dev_token_url or None,
+        )
+
+    @app.get("/me")
+    def me(
+        user: Annotated[UserContext, Depends(get_current_user)],
+    ) -> UserContext:
+        return user
+
     @app.post("/chat")
     async def chat(
         request: ChatRequest,
         llm: Annotated[LLMClient, Depends(get_llm_client)],
+        _user: Annotated[UserContext, Depends(get_current_user)],
     ) -> ChatResponse:
         messages = [
             ChatMessage(role="system", content=prompts.SYSTEM_PROMPT),
@@ -142,12 +172,7 @@ def create_app() -> FastAPI:
         store_factory: Annotated[
             Callable[[], VectorStore], Depends(get_vector_store_factory)
         ],
-        # Temporary only: a client-sent role is not security. To be replaced with the
-        # role from the Entra token at later stage.
-        role: Annotated[
-            Literal["mitarbeiter", "projektleitung"],
-            Header(alias="X-Demo-Role"),
-        ] = "mitarbeiter",
+        user: Annotated[UserContext, Depends(get_current_user)],
     ) -> StreamingResponse:
 
         async def event_source() -> AsyncIterator[str]:
@@ -157,7 +182,7 @@ def create_app() -> FastAPI:
                     request.message,
                     embeddings=embeddings,
                     store=store,
-                    role=role,
+                    role=user.role,
                 )
             except Exception:
                 logger.exception("Document retrieval failed")
@@ -217,10 +242,7 @@ def create_app() -> FastAPI:
         ],
         # Temporary only: a client-sent role is not security. To be replaced with the
         # role from the Entra token at later stage.
-        role: Annotated[
-            Literal["mitarbeiter", "projektleitung"],
-            Header(alias="X-Demo-Role"),
-        ] = "mitarbeiter",
+        user: Annotated[UserContext, Depends(get_current_user)],
     ) -> StreamingResponse:
 
         async def event_source() -> AsyncIterator[str]:
@@ -229,7 +251,7 @@ def create_app() -> FastAPI:
             try:
                 agent = build_agent(
                     chat_model,
-                    role,
+                    user.role,
                     embeddings=embeddings,
                     store_factory=store_factory,
                     collected_hits=collected_hits,

@@ -1,9 +1,19 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
+from project_assistant.config import get_settings
 from project_assistant.llm import ChatMessage, StreamDelta
+
+
+@pytest.fixture(autouse=True)
+def _default_demo_auth_for_tests(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep offline tests deterministic regardless of local .env."""
+    monkeypatch.setenv("PA_AUTH_MODE", "demo")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 class FakeLLM:

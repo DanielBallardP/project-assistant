@@ -4,12 +4,19 @@ from importlib import import_module
 
 import httpx
 import openai
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 
 from project_assistant import agent as agent_module
 from project_assistant.agent import get_chat_model
+from project_assistant.auth import (
+    AuthenticationError,
+    AuthorizationError,
+    UserContext,
+    get_token_verifier,
+)
 from project_assistant.config import Settings, get_settings
 from project_assistant.llm import StreamDelta, get_embedding_client, get_llm_client
 from project_assistant.main import create_app, get_http_client, get_vector_store_factory
@@ -544,3 +551,248 @@ def test_agent_stream_reports_the_step_limit(monkeypatch):
 
     assert "The assistant needed too many steps to answer this question." in text
     assert "event: done" not in text
+
+
+class FakeTokenVerifier:
+    """Test double for TokenVerifier: returns a fixed user or raises an auth error."""
+
+    def __init__(
+        self,
+        *,
+        user: UserContext | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self._user = user
+        self._error = error
+        self.received_tokens: list[str] = []
+
+    async def verify(self, token: str) -> UserContext:
+        self.received_tokens.append(token)
+        if self._error is not None:
+            raise self._error
+        assert self._user is not None
+        return self._user
+
+
+def make_entra_settings(**overrides) -> Settings:
+    defaults = {
+        "auth_mode": "entra",
+        "entra_tenant_id": "tenant-123",
+        "entra_client_id": "client-456",
+    }
+    defaults.update(overrides)
+    return Settings(_env_file=None, **defaults)
+
+
+def test_auth_config_in_demo_mode():
+    app = create_app()
+    response = TestClient(app).get("/auth/config")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "auth_mode": "demo",
+        "tenant_id": None,
+        "client_id": None,
+        "api_scope": None,
+        "dev_token_url": None,
+    }
+
+
+def test_auth_config_in_entra_mode():
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings(
+        entra_dev_token_url="http://127.0.0.1:8001/token"
+    )
+    response = TestClient(app).get("/auth/config")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "auth_mode": "entra",
+        "tenant_id": "tenant-123",
+        "client_id": "client-456",
+        "api_scope": "api://client-456/access_as_user",
+        "dev_token_url": "http://127.0.0.1:8001/token",
+    }
+
+
+def test_me_in_demo_mode_uses_demo_role_header():
+    app = create_app()
+    response = TestClient(app).get("/me", headers={"X-Demo-Role": "projektleitung"})
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "projektleitung"
+    assert response.json()["auth_mode"] == "demo"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/me", None),
+        ("POST", "/chat", {"message": "Hallo"}),
+        ("POST", "/chat/stream", {"message": "Hallo"}),
+        ("POST", "/agent/stream", {"message": "Hallo"}),
+    ],
+)
+def test_entra_mode_requires_bearer_token_on_all_protected_endpoints(
+    fake_llm, method, path, body
+):
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_llm_client] = lambda: fake_llm
+    app.dependency_overrides[get_chat_model] = lambda: FakeToolModel(
+        responses=[AIMessage("darf nicht laufen")]
+    )
+    store = install_fake_rag(app)
+
+    response = TestClient(app).request(method, path, json=body)
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert store.query_args is None
+    assert fake_llm.received == []
+
+
+def test_entra_mode_returns_401_with_www_authenticate_when_token_invalid():
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_token_verifier] = lambda: FakeTokenVerifier(
+        error=AuthenticationError("Token has expired.")
+    )
+
+    response = TestClient(app).get(
+        "/me", headers={"Authorization": "Bearer expired-token"}
+    )
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.json() == {"detail": "Token has expired."}
+
+
+def test_entra_mode_returns_403_when_user_has_no_app_role(fake_llm):
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_token_verifier] = lambda: FakeTokenVerifier(
+        error=AuthorizationError("User does not have an assigned application role.")
+    )
+    app.dependency_overrides[get_llm_client] = lambda: fake_llm
+    store = install_fake_rag(app)
+
+    response = TestClient(app).post(
+        "/chat/stream",
+        json={"message": "Hallo"},
+        headers={"Authorization": "Bearer valid-but-unassigned"},
+    )
+
+    assert response.status_code == 403
+    assert store.query_args is None
+    assert fake_llm.received == []
+
+
+def test_entra_mode_ignores_spoofed_demo_role_header_on_chat_stream(fake_llm):
+    verifier = FakeTokenVerifier(
+        user=UserContext(
+            subject="oid-1",
+            name="Max Mitarbeiter",
+            role="mitarbeiter",
+            roles=["mitarbeiter"],
+            auth_mode="entra",
+        )
+    )
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_token_verifier] = lambda: verifier
+    app.dependency_overrides[get_llm_client] = lambda: fake_llm
+    store = install_fake_rag(app)
+
+    response = TestClient(app).post(
+        "/chat/stream",
+        json={"message": "Hallo"},
+        headers={
+            "Authorization": "Bearer valid-mitarbeiter-token",
+            "X-Demo-Role": "projektleitung",  # spoofing attempt!
+        },
+    )
+
+    assert response.status_code == 200
+    assert verifier.received_tokens == ["valid-mitarbeiter-token"]
+    assert store.query_args is not None
+    assert store.query_args["where"] == {
+        "$and": [
+            {"vertraulichkeit": {"$in": ["intern"]}},
+            {"is_current": True},
+        ]
+    }
+
+
+def test_entra_mode_ignores_spoofed_demo_role_header_on_agent_stream():
+    verifier = FakeTokenVerifier(
+        user=UserContext(
+            subject="oid-1",
+            name="Max Mitarbeiter",
+            role="mitarbeiter",
+            roles=["mitarbeiter"],
+            auth_mode="entra",
+        )
+    )
+    model = FakeToolModel(
+        responses=[tool_call("search_documents", {"query": "x"}), AIMessage("ok")]
+    )
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_token_verifier] = lambda: verifier
+    app.dependency_overrides[get_chat_model] = lambda: model
+    store = install_fake_rag(app)
+
+    response = TestClient(app).post(
+        "/agent/stream",
+        json={"message": "Hallo"},
+        headers={
+            "Authorization": "Bearer valid-mitarbeiter-token",
+            "X-Demo-Role": "projektleitung",  # spoofing attempt!
+        },
+    )
+
+    assert response.status_code == 200
+    assert store.query_args is not None
+    assert store.query_args["where"] == {
+        "$and": [
+            {"vertraulichkeit": {"$in": ["intern"]}},
+            {"is_current": True},
+        ]
+    }
+
+
+def test_entra_mode_allows_projektleitung_on_chat_and_agent(fake_llm):
+    verifier = FakeTokenVerifier(
+        user=UserContext(
+            subject="oid-2",
+            name="Sabine Leitung",
+            role="projektleitung",
+            roles=["projektleitung"],
+            auth_mode="entra",
+        )
+    )
+    model = FakeToolModel(
+        responses=[tool_call("search_documents", {"query": "x"}), AIMessage("ok")]
+    )
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_token_verifier] = lambda: verifier
+    app.dependency_overrides[get_llm_client] = lambda: fake_llm
+    app.dependency_overrides[get_chat_model] = lambda: model
+    store = install_fake_rag(app)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer valid-pl-token"}
+
+    chat_res = client.post("/chat", json={"message": "Hallo"}, headers=headers)
+    assert chat_res.status_code == 200
+
+    agent_res = client.post("/agent/stream", json={"message": "Hallo"}, headers=headers)
+    assert agent_res.status_code == 200
+    assert store.query_args is not None
+    assert store.query_args["where"] == {
+        "$and": [
+            {"vertraulichkeit": {"$in": ["intern", "vertraulich"]}},
+            {"is_current": True},
+        ]
+    }
