@@ -57,13 +57,18 @@ def finished_keys(path: Path) -> set[tuple[str, str, int]]:
     return keys
 
 
-async def ask(client: httpx.AsyncClient, mode: str, q: Question) -> RunResult:
+async def ask(
+        client: httpx.AsyncClient, 
+        mode: str, 
+        q: Question,
+        auth_headers: dict[str, str],
+    ) -> RunResult:
     started = time.monotonic()
     try:
         response = await client.post(
             ENDPOINTS[mode],
             json={"message": q.question},
-            headers={"X-Demo-Role": q.user_role},
+            headers=auth_headers,
         )
         response.raise_for_status()
         run = collect_run(parse_sse(response.content.decode("utf-8")))
@@ -71,6 +76,19 @@ async def ask(client: httpx.AsyncClient, mode: str, q: Question) -> RunResult:
         run = RunResult(error=f"{type(exc).__name__}: {exc}")
     run.seconds = round(time.monotonic() - started, 1)
     return run
+
+
+async def fetch_mock_tokens(
+        mock_oidc_url: str, roles: set[str]
+) -> dict[str, str]:
+    url = f"{mock_oidc_url.rstrip('/')}/token"
+    tokens: dict[str, str] = {}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        for role in sorted(roles):
+            response = await client.post(url, json={"persona": role})
+            response.raise_for_status()
+            tokens[role] = response.json()["access_token"]
+    return tokens
 
 
 async def main(args: argparse.Namespace) -> None:
@@ -81,6 +99,10 @@ async def main(args: argparse.Namespace) -> None:
             raise SystemExit(f"Unknown question ids: {sorted(missing)}")
     questions = [q for q in all_questions if not args.only or q.id in args.only]
     sql_numbers = expected_sql_numbers(questions)
+
+    tokens: dict[str, str] = {}
+    if args.mock_oidc_url:
+        tokens = await fetch_mock_tokens(args.mock_oidc_url, {q.user_role for q in questions})
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     done = finished_keys(args.out)
@@ -95,7 +117,12 @@ async def main(args: argparse.Namespace) -> None:
                     if (q.id, mode, run_number) in done:
                         skipped += 1
                         continue
-                    run = await ask(client, mode, q)
+                    headers = (
+                        {"Authorization": f"Bearer {tokens[q.user_role]}"}
+                        if args.mock_oidc_url
+                        else {"X-Demo-Role": q.user_role}
+                    )
+                    run = await ask(client, mode, q, headers)
                     checks = score_answer(q, run, sql_numbers.get(q.id))
                     failed = [check.name for check in checks if not check.passed]
                     record = {
@@ -139,6 +166,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--only", nargs="+", metavar="ID")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--timeout", type=float, default=900.0)
+    parser.add_argument(
+        "--mock-oidc-url",
+        help="Fetch RS256 Bearer tokens from scripts/mock_oidc.py instead of sending X-Demo-Role",
+    )
     return parser.parse_args(argv)
 
 
