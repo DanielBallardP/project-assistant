@@ -55,3 +55,48 @@ def test_mock_oidc_unassigned_persona_fails_closed_with_403():
     with pytest.raises(AuthorizationError) as exc_info:
         asyncio.run(verifier.verify(res.json()["access_token"]))
     assert exc_info.value.status_code == 403
+
+
+from project_assistant.config import get_settings
+from project_assistant.main import create_app
+
+
+def test_embedded_mock_oidc_works_end_to_end_on_single_app(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("PA_AUTH_MODE", "entra")
+    monkeypatch.setenv("PA_ENABLE_MOCK_OIDC", "true")
+    get_settings.cache_clear()
+
+    client = TestClient(create_app())
+
+    cfg = client.get("/auth/config")
+    assert cfg.status_code == 200
+    assert cfg.json()["dev_token_url"] == "/mock-oidc/token"
+
+    # Mint real RS256 token from mounted /mock-oidc and verify against /me
+    tok_res = client.post("/mock-oidc/token", json={"persona": "projektleitung"})
+    assert tok_res.status_code == 200
+    token = tok_res.json()["access_token"]
+
+    me_res = client.get("/me", headers={"Authorization": f"Bearer {token}"})
+    assert me_res.status_code == 200
+    assert me_res.json()["role"] == "projektleitung"
+
+    # Unassigned persona still fails closed with 403
+    tok_403 = client.post("/mock-oidc/token", json={"persona": "unassigned"}).json()[
+        "access_token"
+    ]
+    assert (
+        client.get("/me", headers={"Authorization": f"Bearer {tok_403}"}).status_code
+        == 403
+    )
+
+
+def test_mock_oidc_route_is_not_mounted_by_default():
+    client = TestClient(create_app())
+    assert client.get("/mock-oidc/.well-known/jwks.json").status_code == 404
+    assert (
+        client.post("/mock-oidc/token", json={"persona": "mitarbeiter"}).status_code
+        == 405
+    )

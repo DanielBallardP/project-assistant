@@ -15,7 +15,12 @@ from pydantic import BaseModel, Field
 
 from project_assistant import prompts
 from project_assistant.agent import build_agent, get_chat_model
-from project_assistant.auth import UserContext, get_current_user
+from project_assistant.auth import (
+    JwksTokenVerifier,
+    UserContext,
+    get_current_user,
+    get_token_verifier,
+)
 from project_assistant.config import Settings, get_settings
 from project_assistant.llm import (
     ChatMessage,
@@ -24,6 +29,7 @@ from project_assistant.llm import (
     get_embedding_client,
     get_llm_client,
 )
+from project_assistant.mock_oidc import create_mock_oidc_app
 from project_assistant.rag.answering import (
     ABSTAIN_ANSWER,
     build_messages,
@@ -106,6 +112,34 @@ class ChatResponse(BaseModel):
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Project Assistant")
+    startup_settings = get_settings()
+
+    if startup_settings.enable_mock_oidc:
+        scope = startup_settings.effective_entra_api_scope.rsplit("/", 1)[-1]
+        mock_oidc_app = create_mock_oidc_app(
+            issuer=startup_settings.effective_entra_issuer,
+            audience=startup_settings.effective_entra_audience,
+            scope=scope,
+        )
+        app.mount("/mock-oidc", mock_oidc_app)
+
+        async def _fetch_embedded_jwks(_uri: str) -> dict:
+            transport = httpx.ASGITransport(app=mock_oidc_app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://mock-oidc"
+            ) as client:
+                response = await client.get("/.well-known/jwks.json")
+                response.raise_for_status()
+                return response.json()
+
+        embedded_verifier = JwksTokenVerifier(
+            issuer=startup_settings.effective_entra_issuer,
+            audience=startup_settings.effective_entra_audience,
+            jwks_uri="http://mock-oidc/.well-known/jwks.json",
+            required_scope=scope,
+            jwks_fetcher=_fetch_embedded_jwks,
+        )
+        app.dependency_overrides[get_token_verifier] = lambda: embedded_verifier
 
     @app.get("/health")
     def health(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
@@ -146,12 +180,17 @@ def create_app() -> FastAPI:
     ) -> AuthConfigResponse:
         if settings.auth_mode == "demo":
             return AuthConfigResponse(auth_mode="demo")
+        dev_token_url = (
+            "/mock-oidc/token"
+            if settings.enable_mock_oidc
+            else (settings.entra_dev_token_url or None)
+        )
         return AuthConfigResponse(
             auth_mode="entra",
             tenant_id=settings.entra_tenant_id or None,
             client_id=settings.entra_client_id or None,
             api_scope=settings.effective_entra_api_scope or None,
-            dev_token_url=settings.entra_dev_token_url or None,
+            dev_token_url=dev_token_url,
         )
 
     @app.get("/me")

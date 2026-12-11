@@ -38,6 +38,9 @@ class Settings(BaseSettings):
 
     # Auth settings
     auth_mode: Literal["demo", "entra"] = "demo"
+    enable_mock_oidc: bool = (
+        False  # mounts /mock-oidc inside FastAPI (single-port demo only)
+    )
     entra_tenant_id: str = ""
     entra_client_id: str = ""
     entra_audience: str = ""  # defaults to entra_client_id (v2.0 token aud)
@@ -50,7 +53,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> "Settings":
-        if self.auth_mode == "entra":
+        if self.enable_mock_oidc and self.auth_mode != "entra":
+            raise ValueError("PA_ENABLE_MOCK_OIDC=true requires PA_AUTH_MODE=entra")
+        if self.auth_mode == "entra" and not self.enable_mock_oidc:
             if not self.entra_client_id:
                 raise ValueError(
                     "PA_ENTRA_CLIENT_ID is required when PA_AUTH_MODE=entra"
@@ -67,6 +72,8 @@ class Settings(BaseSettings):
     def effective_entra_issuer(self) -> str:
         if self.entra_issuer:
             return self.entra_issuer
+        if self.enable_mock_oidc:
+            return "https://project-assistant.mock-oidc.local"
         return f"https://login.microsoftonline.com/{self.entra_tenant_id}/v2.0"
 
     @property
@@ -88,11 +95,20 @@ class Settings(BaseSettings):
 
     @property
     def effective_entra_audience(self) -> str:
-        return self.entra_audience or self.entra_client_id
+        if self.entra_audience:
+            return self.entra_audience
+        if self.entra_client_id:
+            return self.entra_client_id
+        return "project-assistant-dev" if self.enable_mock_oidc else ""
 
     @property
     def effective_entra_api_scope(self) -> str:
-        return self.entra_api_scope or f"api://{self.entra_client_id}/access_as_user"
+        if self.entra_api_scope:
+            return self.entra_api_scope
+        client_id = self.entra_client_id or (
+            "project-assistant-dev" if self.enable_mock_oidc else ""
+        )
+        return f"api://{client_id}/access_as_user" if client_id else ""
 
 
 @lru_cache

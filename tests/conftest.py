@@ -22,6 +22,7 @@ def _default_demo_auth_for_tests(monkeypatch: pytest.MonkeyPatch) -> Iterator[No
         "PA_ENTRA_ISSUER",
         "PA_ENTRA_JWKS_URI",
         "PA_ENTRA_DEV_TOKEN_URL",
+        "PA_ENABLE_MOCK_OIDC",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("PA_AUTH_MODE", "demo")
