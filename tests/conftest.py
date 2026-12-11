@@ -9,7 +9,21 @@ from project_assistant.llm import ChatMessage, StreamDelta
 
 @pytest.fixture(autouse=True)
 def _default_demo_auth_for_tests(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Keep offline tests deterministic regardless of local .env."""
+    """Keep offline tests deterministic regardless of local .env or shell env vars."""
+    for var in (
+        "PA_LLM_PROVIDER",
+        "PA_LLM_API_KEY",
+        "PA_EMBEDDING_BASE_URL",
+        "PA_EMBEDDING_API_KEY",
+        "PA_ENTRA_TENANT_ID",
+        "PA_ENTRA_CLIENT_ID",
+        "PA_ENTRA_AUDIENCE",
+        "PA_ENTRA_API_SCOPE",
+        "PA_ENTRA_ISSUER",
+        "PA_ENTRA_JWKS_URI",
+        "PA_ENTRA_DEV_TOKEN_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("PA_AUTH_MODE", "demo")
     get_settings.cache_clear()
     yield

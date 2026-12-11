@@ -52,6 +52,20 @@ def sse(event: str | None, data: dict) -> str:
     return f"{event_line}{data_line}\n"
 
 
+def _message_text(content: object) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            part if isinstance(part, str) else part.get("text", "")
+            for part in content
+            if isinstance(part, str)
+            or (isinstance(part, dict) and part.get("type") == "text")
+        ]
+        return "".join(parts).strip()
+    return ""
+
+
 async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(timeout=5.0) as client:
         yield client
@@ -109,8 +123,16 @@ def create_app() -> FastAPI:
         settings: Annotated[Settings, Depends(get_settings)],
         client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
     ) -> list[str]:
+        headers = (
+            {"Authorization": f"Bearer {settings.llm_api_key}"}
+            if settings.llm_api_key and settings.llm_api_key != "not-needed"
+            else {}
+        )
         try:
-            response = await client.get(f"{settings.llm_base_url}/models")
+            response = await client.get(
+                f"{settings.llm_base_url.rstrip('/')}/models",
+                headers=headers,
+            )
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise HTTPException(
@@ -271,8 +293,10 @@ def create_app() -> FastAPI:
                                         "tool",
                                         {"name": call["name"], "status": "start"},
                                     )
-                            elif isinstance(message.content, str):
-                                answer = message.content.strip()
+                            else:
+                                text = _message_text(message.content)
+                                if text:
+                                    answer = text
             except GraphRecursionError:
                 logger.exception("Agent stopped at the recursion limit")
                 yield sse("error", {"error": AGENT_LIMIT_ERROR})

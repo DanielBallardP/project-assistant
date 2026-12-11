@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from project_assistant import llm
+from project_assistant.config import Settings
 from project_assistant.llm import OpenAICompatibleEmbeddings
 
 
@@ -107,7 +108,8 @@ def test_get_embedding_client_uses_settings_and_returns_vectors(
     monkeypatch.setattr(
         llm,
         "get_settings",
-        lambda: SimpleNamespace(
+        lambda: Settings(
+            _env_file=None,
             llm_base_url="http://embedding.test/v1",
             embedding_model="configured-model",
             embedding_query_prefix="query: ",
@@ -139,5 +141,37 @@ def test_get_embedding_client_uses_settings_and_returns_vectors(
             },
             {"model": "configured-model", "input": ["query: question"]},
         ]
+    finally:
+        llm.get_embedding_client.cache_clear()
+
+
+def test_get_embedding_client_uses_dedicated_embedding_endpoint_and_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client_options: dict[str, str] = {}
+
+    def create_fake_client(**kwargs: str) -> FakeAsyncOpenAI:
+        client_options.update(kwargs)
+        return FakeAsyncOpenAI()
+
+    monkeypatch.setattr(llm, "AsyncOpenAI", create_fake_client)
+    monkeypatch.setattr(
+        llm,
+        "get_settings",
+        lambda: Settings(
+            _env_file=None,
+            llm_base_url="http://llm.test/v1",
+            llm_api_key="llm-secret",
+            embedding_base_url="http://embed.test/v1",
+            embedding_api_key="embed-secret",
+        ),
+    )
+    llm.get_embedding_client.cache_clear()
+    try:
+        llm.get_embedding_client()
+        assert client_options == {
+            "base_url": "http://embed.test/v1",
+            "api_key": "embed-secret",
+        }
     finally:
         llm.get_embedding_client.cache_clear()

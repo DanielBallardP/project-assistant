@@ -52,8 +52,8 @@ class OpenAICompatibleEmbeddings:
                 input=batch,
             )
 
-            for item in response.data:
-                index = item.index
+            for position, item in enumerate(response.data):
+                index = position if item.index is None else item.index
                 if index < 0 or index >= len(batch):
                     raise RuntimeError(
                         f"Embedding response index {index} is outside the batch"
@@ -86,10 +86,11 @@ def get_embedding_client() -> EmbeddingClient:
     settings = get_settings()
 
     return OpenAICompatibleEmbeddings(
-        base_url=settings.llm_base_url,
+        base_url=settings.effective_embedding_base_url,
         model=settings.embedding_model,
         query_prefix=settings.embedding_query_prefix,
         document_prefix=settings.embedding_document_prefix,
+        api_key=settings.effective_embedding_api_key,
     )
 
 
@@ -151,4 +152,5 @@ def get_llm_client() -> LLMClient:
     return OpenAICompatibleClient(
         base_url=settings.llm_base_url,
         model=settings.llm_model,
+        api_key=settings.llm_api_key,
     )

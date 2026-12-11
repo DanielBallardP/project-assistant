@@ -11,7 +11,7 @@ wheels/
 
 # Misc files
 .env
-data/chroma/
+data/chroma*/
 raw_*.txt
 body.json
 data/project.db

@@ -121,9 +121,19 @@ def make_tools(
 def get_chat_model() -> BaseChatModel:
     """Shared chat model for the agent (same reasoning as the other cached clients)."""
     settings = get_settings()
+    if settings.llm_provider == "gemini":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(
+            model=settings.llm_model,
+            google_api_key=settings.llm_api_key,
+            timeout=600,
+        )
+
     return ChatOpenAI(
+        llm_provider=settings.llm_provider,
         base_url=settings.llm_base_url,
-        api_key="not-needed",
+        api_key=settings.llm_api_key,
         model=settings.llm_model,
         timeout=600,
     )

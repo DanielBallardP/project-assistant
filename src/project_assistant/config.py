@@ -15,11 +15,15 @@ class Settings(BaseSettings):
     app_name: str = "Project Assistant"
 
     # LLM settings
+    llm_provider: Literal["openai_compatible", "gemini"] = "openai_compatible"
     llm_base_url: str = "http://localhost:1234/v1"
+    llm_api_key: str = "not-needed"
     llm_model: str = "google/gemma-4-12b-qat"
     reasoning_level: str = "high"
 
     # Embedding settings
+    embedding_base_url: str = ""  # defaults to llm_base_url
+    embedding_api_key: str = ""  # defaults to llm_api_key
     embedding_model: str = "text-embedding-bge-m3"
     embedding_query_prefix: str = ""
     embedding_document_prefix: str = ""
@@ -73,6 +77,14 @@ class Settings(BaseSettings):
             f"https://login.microsoftonline.com/"
             f"{self.entra_tenant_id}/discovery/v2.0/keys"
         )
+
+    @property
+    def effective_embedding_base_url(self) -> str:
+        return self.embedding_base_url or self.llm_base_url
+
+    @property
+    def effective_embedding_api_key(self) -> str:
+        return self.embedding_api_key or self.llm_api_key
 
     @property
     def effective_entra_audience(self) -> str:

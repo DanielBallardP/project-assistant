@@ -11,6 +11,7 @@ dependencies = [
     "chromadb>=1.5.9",
     "fastapi[standard]>=0.165.0",
     "httpx>=0.28.1",
+    "langchain-google-genai>=4.6.0",
     "langchain-openai>=1.8.5",
     "langgraph>=1.2.24",
     "numpy>=2.5.5",
