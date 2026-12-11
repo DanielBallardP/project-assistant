@@ -1,4 +1,4 @@
-import { initAuth } from "./auth";
+import { initAuth } from "./auth.js";
 
 const form = document.querySelector("#chat-form");
 const input = document.querySelector("#message");
@@ -277,6 +277,7 @@ form.addEventListener("submit", async (e) => {
   input.disabled = true;
   modeSelect.disabled = true;
   roleSelect.disabled = true;
+  devPersonaSelect.disabled = true;
 
   try {
     const authHeaders = auth
@@ -393,7 +394,7 @@ form.addEventListener("submit", async (e) => {
     input.disabled = false;
     modeSelect.disabled = false;
     roleSelect.disabled = false;
-    devPersonaSelect.disabled = true;
+    devPersonaSelect.disabled = false;
     statusElement.remove();
     if (!answerText) answer.remove();
     input.focus();
