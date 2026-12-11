@@ -58,11 +58,11 @@ def finished_keys(path: Path) -> set[tuple[str, str, int]]:
 
 
 async def ask(
-        client: httpx.AsyncClient, 
-        mode: str, 
-        q: Question,
-        auth_headers: dict[str, str],
-    ) -> RunResult:
+    client: httpx.AsyncClient,
+    mode: str,
+    q: Question,
+    auth_headers: dict[str, str],
+) -> RunResult:
     started = time.monotonic()
     try:
         response = await client.post(
@@ -78,9 +78,7 @@ async def ask(
     return run
 
 
-async def fetch_mock_tokens(
-        mock_oidc_url: str, roles: set[str]
-) -> dict[str, str]:
+async def fetch_mock_tokens(mock_oidc_url: str, roles: set[str]) -> dict[str, str]:
     url = f"{mock_oidc_url.rstrip('/')}/token"
     tokens: dict[str, str] = {}
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -102,7 +100,9 @@ async def main(args: argparse.Namespace) -> None:
 
     tokens: dict[str, str] = {}
     if args.mock_oidc_url:
-        tokens = await fetch_mock_tokens(args.mock_oidc_url, {q.user_role for q in questions})
+        tokens = await fetch_mock_tokens(
+            args.mock_oidc_url, {q.user_role for q in questions}
+        )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     done = finished_keys(args.out)
