@@ -1,25 +1,36 @@
 # Project Assistant
 
+[![CI](https://github.com/DanielBallardP/project-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielBallardP/project-assistant/actions/workflows/ci.yml)
+
 A small assistant for project managers in industrial plant construction. It answers German questions from two sources: internal documents (test reports, work procedures, meeting minutes) and a project database (booked hours, material, open items). It cites the documents it used, respects document confidentiality, and says so when it does not know.
 
-Everything runs locally: a local LLM through LM Studio, a local vector index, and a local SQLite file (with optional Microsoft Entra ID authentication or a local mock OIDC server). All data is synthetic.
+Runs either **fully locally** (LM Studio, local ChromaDB, local SQLite) or **containerized in the cloud** (Google Cloud Run + Gemini API + Microsoft Entra ID). All data is synthetic.
+
+## Live demo
+
+Both deployments run from the exact same `Dockerfile` on Google Cloud Run (`europe-west1`), differing only in environment variables *(scale-to-zero: first load after idle takes ~5 seconds)*:
+
+- **Public interactive showcase (Mock OIDC RS256 + JWKS):** https://project-assistant-39911427601.europe-west1.run.app/
+  No account required. Use the top-right persona switcher to compare `Peter Gruber (Mitarbeiter)` (confidential docs hidden), `Sabine Wimmer (Projektleitung)` (confidential docs cited), `Ohne Rolle (403-Test)` (fail-closed RBAC), and `Abgemeldet (401-Test)`. Every request still goes through real RS256 + JWKS cryptographic verification.
+- **Live Microsoft Entra ID deployment:** https://project-assistant-entra-39911427601.europe-west1.run.app/
+  Real OAuth 2.0 Authorization Code + PKCE sign-in via `@azure/msal-browser` against Microsoft Entra ID (`/mock-oidc` is not mounted). Access requires an account assigned an App Role in the tenant.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     UI["Browser UI<br/>plain JS + MSAL.js (PKCE)"]
-    IDP["Microsoft Entra ID<br/>(or local mock_oidc.py)"]
+    IDP["Microsoft Entra ID<br/>(or embedded/local Mock OIDC)"]
     UI <-->|"Login / Access Token"| IDP
-    UI <-->|"POST (Bearer JWT / Demo) / SSE"| API["FastAPI<br/>auth.py (RS256 + JWKS)"]
+    UI <-->|"POST (Bearer JWT / Demo) / SSE"| API["FastAPI<br/>auth.py (RS256 + JWKS)<br/>+ rate_limit.py"]
     API -->|"fetch & cache JWKS"| IDP
-    API -->|"/agent/stream"| AGENT["LangGraph agent<br/>ChatOpenAI"]
+    API -->|"/agent/stream"| AGENT["LangGraph agent<br/>ChatOpenAI / Gemini"]
     API -->|"/chat/stream (plain RAG)"| RAG["Retrieval"]
-    API <-->|"plain RAG (LLMClient, if hits)"| LLM["Local LLM<br/>LM Studio"]
+    API <-->|"plain RAG (LLMClient, if hits)"| LLM["LLM<br/>LM Studio / Gemini"]
     AGENT <-->|"tool loop"| LLM
     AGENT -->|"search_documents<br/>(server-bound role)"| RAG
     AGENT -->|"query_database"| SQL["SQL tool<br/>SELECT / WITH only"]
-    RAG --> EMB["Embeddings<br/>LM Studio (bge-m3)"]
+    RAG --> EMB["Embeddings<br/>bge-m3 / gemini-embedding-001"]
     RAG --> CHROMA[("Chroma index<br/>role + is_current filter")]
     SQL --> DB[("SQLite<br/>read-only + authorizer")]
 ```
@@ -70,20 +81,16 @@ The embedding model used for indexing and for queries must be the same. The inde
 All protected endpoints (`/chat`, `/chat/stream`, `/agent/stream`, `/me`) resolve caller identity through a FastAPI dependency (`src/project_assistant/auth.py`). Three setups are supported without changing application code:
 
 1. **Demo mode (`PA_AUTH_MODE=demo`, default):** Uses the `X-Demo-Role` header so anyone can clone and run the app and evaluation suite locally without an Azure tenant.
-2. **Local Mock OIDC (`PA_AUTH_MODE=entra` + `scripts/mock_oidc.py`):** Runs the exact same production RS256 + JWKS token verifier completely offline. `scripts/mock_oidc.py` generates an RSA-2048 keypair, serves `/.well-known/jwks.json`, and powers a browser persona switcher (including an unassigned user to test fail-closed `403` responses):
+2. **Mock OIDC (`PA_AUTH_MODE=entra` + `PA_ENABLE_MOCK_OIDC=true` or `scripts/mock_oidc.py`):** Runs the exact same production RS256 + JWKS token verifier completely offline. Generates an RSA-2048 keypair, serves `/.well-known/jwks.json`, and powers the browser persona switcher (including an unassigned user to test fail-closed `403` responses):
 
    ```powershell
-   # Terminal 1: local-only Mock OIDC / JWKS server
-   uv run python scripts/mock_oidc.py
-
-   # Terminal 2: FastAPI in Entra mode pointed at Mock OIDC
+   # Single-port embedded mode (used on the public Cloud Run showcase):
    $env:PA_AUTH_MODE="entra"
-   $env:PA_ENTRA_CLIENT_ID="project-assistant-dev"
-   $env:PA_ENTRA_ISSUER="http://127.0.0.1:8001"
-   $env:PA_ENTRA_JWKS_URI="http://127.0.0.1:8001/.well-known/jwks.json"
-   $env:PA_ENTRA_DEV_TOKEN_URL="http://127.0.0.1:8001/token"
+   $env:PA_ENABLE_MOCK_OIDC="true"
    uv run uvicorn project_assistant.main:app
    ```
+
+   *(Or run `uv run python scripts/mock_oidc.py` in a separate terminal on port `8001` and set `PA_ENTRA_ISSUER`, `PA_ENTRA_JWKS_URI`, `PA_ENTRA_CLIENT_ID`, and `PA_ENTRA_DEV_TOKEN_URL` — useful for running `evals.answer_eval --mock-oidc-url`.)*
 
 3. **Microsoft Entra ID (`PA_AUTH_MODE=entra`):** Real OAuth 2.0 Authorization Code + PKCE in the browser (`@azure/msal-browser`, dynamically loaded only in this mode). Configure a single-tenant App Registration with SPA redirect URI `http://127.0.0.1:8000`, exposed API scope `api://<client-id>/access_as_user`, v2.0 access tokens (`requestedAccessTokenVersion: 2`), and App Roles `mitarbeiter` and `projektleitung`. Then set in `.env`:
 
@@ -95,9 +102,19 @@ All protected endpoints (`/chat`, `/chat/stream`, `/agent/stream`, `/me`) resolv
 
 In `entra` mode, `X-Demo-Role` is completely ignored. FastAPI fetches and caches public signing keys from the JWKS endpoint (with a refresh cooldown on unknown `kid`s), verifies `RS256`, `iss`, `aud`, `exp`, `nbf`, and `scp`, and fails closed with `401` (invalid/missing token) or `403` (valid user without an assigned App Role).
 
+## Cloud deployment (Docker & Google Cloud Run)
+
+The repository includes a non-root `python:3.13-slim` + `uv` [`Dockerfile`](Dockerfile) and an auto-bootstrap entrypoint (`scripts/start.py`) that builds `data/project.db` and embeds `data/docs/*.md` into ChromaDB on first boot (~3 seconds with Gemini embeddings), then starts Uvicorn on `$PORT`.
+
+To run against Google Gemini (e.g. on Google Cloud Run in `europe-west1` with `min-instances=0`, `max-instances=1`, `1 GiB` RAM, and request-based billing):
+
+- Set `PA_LLM_PROVIDER=gemini`, `PA_LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`, `PA_LLM_API_KEY=<key>`, `PA_LLM_MODEL=gemini-3.5-flash-lite`, `PA_EMBEDDING_MODEL=gemini-embedding-001`, and `PA_RATE_LIMIT_PER_MINUTE=20`.
+- For the **public showcase service**, set `PA_AUTH_MODE=entra` and `PA_ENABLE_MOCK_OIDC=true`.
+- For the **Microsoft Entra ID service**, set `PA_AUTH_MODE=entra`, `PA_ENTRA_TENANT_ID`, and `PA_ENTRA_CLIENT_ID` (leave `PA_ENABLE_MOCK_OIDC` unset so `/mock-oidc` is not mounted), and register the service's HTTPS URL as a SPA Redirect URI in Entra ID.
+
 ## Design decisions
 
-- **Provider-independent LLM & auth layers.** Both LLM access (`LLMClient`) and JWT verification (`TokenVerifier`) sit behind small Python protocols, and tests use fakes or ephemeral RSA-2048 keys. In `entra` mode, the exact same `JwksTokenVerifier` runs against both real Microsoft Entra ID and `scripts/mock_oidc.py` with zero mock branches in production code.
+- **Provider-independent LLM & auth layers.** Both LLM access (`LLMClient` / `BaseChatModel`) and JWT verification (`TokenVerifier`) sit behind small Python protocols, and tests use fakes or ephemeral RSA-2048 keys. `PA_LLM_PROVIDER=openai_compatible` talks to LM Studio or any OpenAI-compatible server; `PA_LLM_PROVIDER=gemini` uses native `ChatGoogleGenerativeAI` for the LangGraph agent so Gemini 3.x multi-turn `thought_signature` metadata is preserved across tool calls. In `entra` mode, the exact same `JwksTokenVerifier` runs against real Microsoft Entra ID and Mock OIDC with zero mock branches in production auth code.
 - **Retrieval.** Heading-aware chunking keeps tables whole, and every chunk starts with a context header (title, type, document ID, revision, project). Superseded revisions stay indexed but are filtered out by default.
 - **Embedding model chosen by measurement.** `bge-m3` separated two near-identical test reports (strand A and B) better than `nomic-embed-text` in a small comparison script (`scripts/embedding_check.py`).
 - **Citations vs. sources.** The UI shows the documents the answer actually cites as sources. Other retrieved documents are collapsed. Citations of documents that were never retrieved are logged and ignored.
@@ -109,6 +126,7 @@ In `entra` mode, `X-Demo-Role` is completely ignored. FastAPI fetches and caches
 | Layer | Where | Guards against |
 |---|---|---|
 | Entra ID / OIDC JWT verification & App Roles RBAC | `auth.py` on `/chat`, `/chat/stream`, `/agent/stream`, `/me` | forged/expired tokens (`RS256` pinned, `iss`/`aud`/`scp` verified, async JWKS cache with key rotation & cooldown), unassigned users (fail-closed `403`), and `X-Demo-Role` header spoofing (ignored in `entra` mode) |
+| Per-IP sliding-window rate limiting | `rate_limit.py` on `/chat`, `/chat/stream`, `/agent/stream` (`PA_RATE_LIMIT_PER_MINUTE`) | runaway clients or bots exhausting cloud LLM API quotas (`429` + `Retry-After`, proxy-aware `X-Forwarded-For`) |
 | Role clearance and current-revision filter | inside the vector query | confidential documents entering the context; the prompt is never used for access control |
 | Role bound by the server | agent tools are built per request | the model choosing its own role |
 | SELECT-only SQL | `sql_tool.py`: statement check, read-only connection, authorizer allow-list, one statement, row limit, timeout | writes, `ATTACH`/`PRAGMA`, runaway queries |
@@ -154,11 +172,13 @@ uv run python -m evals.report --file evals/results/answers.jsonl
 ## Project layout
 
 ```
-src/project_assistant/    app code: auth.py, agent.py, sql_tool.py, llm.py, main.py, rag/, static/ (UI + MSAL.js)
+src/project_assistant/    app code: auth.py, mock_oidc.py, rate_limit.py, agent.py, sql_tool.py, llm.py, main.py, rag/, static/ (UI + MSAL.js)
 data/                     synthetic corpus (docs/), database seed data (sql/), schema.sql, facts.yaml
-scripts/                  ingest.py, build_db.py, seed_data.py, generate_docs.py, mock_oidc.py, run_agent.py, diagnostics
+scripts/                  start.py, ingest.py, build_db.py, seed_data.py, generate_docs.py, mock_oidc.py, run_agent.py, diagnostics
 evals/                    questions.yaml, retrieval and answer evaluation, RESULTS.md
-tests/                    offline tests with fake LLM, fake vector store, scripted fake chat model, and ephemeral RSA JWTs
+tests/                    offline tests with fake LLM, fake vector store, scripted fake chat model, rate-limiter tests, and ephemeral RSA JWTs
+.github/workflows/ci.yml  GitHub Actions CI running ruff and pytest on every push/PR
+Dockerfile                non-root Python 3.13 + uv container for Google Cloud Run
 ```
 
 `data/facts.yaml` is the ground truth: documents and database rows are generated from it, so every expected answer is known.
