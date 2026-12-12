@@ -5,6 +5,7 @@ import pytest
 
 from project_assistant.config import get_settings
 from project_assistant.llm import ChatMessage, StreamDelta
+from project_assistant.rate_limit import _cached_rate_limiter
 
 
 @pytest.fixture(autouse=True)
@@ -23,12 +24,15 @@ def _default_demo_auth_for_tests(monkeypatch: pytest.MonkeyPatch) -> Iterator[No
         "PA_ENTRA_JWKS_URI",
         "PA_ENTRA_DEV_TOKEN_URL",
         "PA_ENABLE_MOCK_OIDC",
+        "PA_RATE_LIMIT_PER_MINUTE",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("PA_AUTH_MODE", "demo")
     get_settings.cache_clear()
+    _cached_rate_limiter.cache_clear()
     yield
     get_settings.cache_clear()
+    _cached_rate_limiter.cache_clear()
 
 
 class FakeLLM:

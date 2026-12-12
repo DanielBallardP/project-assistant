@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     entra_dev_token_url: str = (
         ""  # optional local mock_oidc.py token endpoint for UI switcher
     )
+    rate_limit_per_minute: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> "Settings":

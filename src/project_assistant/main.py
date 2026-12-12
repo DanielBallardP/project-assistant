@@ -38,6 +38,7 @@ from project_assistant.rag.answering import (
 )
 from project_assistant.rag.retrieval import retrieve
 from project_assistant.rag.store import Hit, VectorStore
+from project_assistant.rate_limit import enforce_rate_limit
 
 STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
@@ -199,7 +200,7 @@ def create_app() -> FastAPI:
     ) -> UserContext:
         return user
 
-    @app.post("/chat")
+    @app.post("/chat", dependencies=[Depends(enforce_rate_limit)])
     async def chat(
         request: ChatRequest,
         llm: Annotated[LLMClient, Depends(get_llm_client)],
@@ -225,7 +226,7 @@ def create_app() -> FastAPI:
             ) from exc
         return ChatResponse(answer=answer)
 
-    @app.post("/chat/stream")
+    @app.post("/chat/stream", dependencies=[Depends(enforce_rate_limit)])
     async def chat_stream(
         request: ChatRequest,
         llm: Annotated[LLMClient, Depends(get_llm_client)],
@@ -293,7 +294,7 @@ def create_app() -> FastAPI:
 
         return StreamingResponse(event_source(), media_type="text/event-stream")
 
-    @app.post("/agent/stream")
+    @app.post("/agent/stream", dependencies=[Depends(enforce_rate_limit)])
     async def agent_stream(
         request: ChatRequest,
         chat_model: Annotated[BaseChatModel, Depends(get_chat_model)],
