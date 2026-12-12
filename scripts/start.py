@@ -1,0 +1,62 @@
+"""Container / server entrypoint: bootstrap SQLite & ChromaDB if needed, then start FastApi.
+
+Usage:
+    uv run python scripts/start.py
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import uvicorn
+
+from project_assistant.config import get_settings
+from project_assistant.rag.store import VectorStore
+
+ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = ROOT / "data" / "project.db"
+
+
+def _needs_ingest() -> bool:
+    settings = get_settings()
+    if not Path(settings.chroma_path).exists():
+        return True
+    try:
+        store = VectorStore(
+            settings.chroma_path,
+            settings.collection_name,
+            settings.embedding_model,
+        )
+    except ValueError:
+        # Configured embedding model changed since the index was built.
+        return True
+    return store.count() == 0
+
+
+def bootstrap() -> None:
+    if not DB_PATH.exists():
+        print("Bootstrapping SQLite database (data/project.db) ...", flush=True)
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "build_db.py")],
+            check=True,
+        )
+
+    if _needs_ingest():
+        print("Bootstrapping ChromaDB index from data/docs ...", flush=True)
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ingest.py"), "--reset"],
+            check=True,
+        )
+
+
+def main() -> None:
+    bootstrap()
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", "7860"))
+    print(f"Starting Project Assistant on {host}:{port}", flush=True)
+    uvicorn.run("project_assistant.main:app", host=host, port=port)
+
+
+if __name__ == "__main__":
+    main()

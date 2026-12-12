@@ -304,7 +304,7 @@ form.addEventListener("submit", async (e) => {
           "Zugriff verweigert (403): Diesem Konto ist keine gültige Rolle zugewiesen."
         );
       }
-      if (response.status == 429) {
+      if (response.status === 429) {
         throw new Error(
           "Zu viele Anfragen (429). Bitte kurz warten und erneut versuchen."
         );

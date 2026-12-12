@@ -98,3 +98,6 @@ class VectorStore:
                 )
             )
         return hits
+
+    def count(self) -> int:
+        return self._col.count()
