@@ -15,6 +15,31 @@ Both deployments run from the exact same `Dockerfile` on Google Cloud Run (`euro
 - **Live Microsoft Entra ID deployment:** https://project-assistant-entra-39911427601.europe-west1.run.app/
   Real OAuth 2.0 Authorization Code + PKCE sign-in via `@azure/msal-browser` against Microsoft Entra ID (`/mock-oidc` is not mounted). Access requires an account assigned an App Role in the tenant.
 
+### Guided walkthrough (for reviewers)
+
+Open the **public showcase** above and try these four German prompts (taken from [`evals/questions.yaml`](evals/questions.yaml)) to see the core capabilities in action:
+
+1. **Role-based confidentiality & fail-closed RBAC** *(Agent or Plain RAG)*
+   > `Welche Bewertung hat die Rohrwerk Steyrtal GmbH in der Lieferantenbewertung 2026?`
+   - **Peter Gruber (`Mitarbeiter`):** Abstains (*„Dazu finde ich nichts in den Dokumenten.“*) — the confidential supplier evaluation (`LB-2026`) is excluded inside ChromaDB before the LLM ever sees it.
+   - **Sabine Wimmer (`Projektleitung`):** Answers **Gesamtnote 3,2** (71 % Liefertreue) with clickable citation **`[LB-2026]`**.
+   - **Ohne Rolle (`403-Test`):** Blocked with **HTTP 403** (*„Zugriff verweigert“*) — a valid JWT without an assigned App Role fails closed.
+
+2. **Combined document search + SQL database query** *(Agent mode, any assigned role)*
+   > `Welche Verzögerung bei der Rohrlieferung wurde im Baubesprechungsprotokoll genannt, und welcher offene Punkt aus der SQL-Datenbank bezieht sich darauf?`
+   - **Expected:** The agent calls both `search_documents` and `query_database`, combining the **3-week delay** for Rohrwerk Steyrtal GmbH (`[BP-2043-1105]`) with open item **`OP-004`** (*Lieferverzug Rohre*, status *in Arbeit*, due `30.11.2026`) from SQLite.
+
+3. **Why Agent beats Plain RAG (SQL-only question + honest abstention)** *(any assigned role)*
+   > `Wie viele Stunden wurden insgesamt auf Projekt P-2041 gebucht?`
+   - **Agent mode (`Dokumente + Datenbank`):** Queries the `stunden` table via read-only SQL and returns **`531,5 Stunden`**.
+   - **Plain RAG mode (`Nur Dokumente (RAG)`):** Abstains (*„Dazu finde ich nichts in den Dokumenten.“*) — Plain RAG only searches Markdown documents and has no database tool, so it refuses to guess instead of hallucinating a number.
+
+4. **Current-revision filtering (ignoring superseded specs)** *(Agent or Plain RAG, any assigned role)*
+   > `Wie hoch ist die maximale Zwischenlagentemperatur nach WPS-014?`
+   - **Expected:** Returns **`150 °C`** citing **`[WPS-014-B]`** — never the superseded **`200 °C`** from `WPS-014-A`, because outdated revisions are filtered out at retrieval time (`is_current = true`).
+
+*(Bonus: try `Welchen Umsatz hatte die Firma 2025?` to verify the assistant abstains on out-of-scope questions rather than confusing project budgets with company revenue.)*
+
 ## Architecture
 
 ```mermaid
@@ -68,11 +93,7 @@ Run the app and open http://127.0.0.1:8000:
 uv run uvicorn project_assistant.main:app
 ```
 
-Use the dropdowns to switch between agent and plain RAG, and between the roles "Mitarbeiter" and "Projektleitung". Example questions (German):
-
-- `Welchen Prüfdruck hatte Strang A und wie viele Stunden hat Peter Gruber auf P-2041 gebucht?` (documents and database)
-- `Welche Bewertung hat die Rohrwerk Steyrtal GmbH in der Lieferantenbewertung 2026?` (confidential document: answered as Projektleitung, not found as Mitarbeiter)
-- `Wie hoch ist die maximale Zwischenlagentemperatur nach WPS-014?` (only the current revision is used)
+Use the dropdowns to switch between Agent and Plain RAG, and between the roles "Mitarbeiter" and "Projektleitung" (see [Guided walkthrough](#guided-walkthrough-for-reviewers) above for sample questions and expected results).
 
 The embedding model used for indexing and for queries must be the same. The index remembers it and refuses to mix models; rebuild with `ingest.py --reset` after changing it.
 
