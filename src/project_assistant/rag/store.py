@@ -216,6 +216,7 @@ class QdrantVectorStore:
         *,
         url: str | None = None,
         api_key: str | None = None,
+        reset_on_init: bool = False,
     ) -> None:
         from qdrant_client import QdrantClient
 
@@ -229,7 +230,18 @@ class QdrantVectorStore:
         self._collection = collection
         self._meta_collection = f"{collection}__meta"
         self._embedding_model = embedding_model
-        self._ensure_meta()
+        try:
+            if reset_on_init:
+                self.reset()
+            else:
+                self._ensure_meta()
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the underlying Qdrant client and release any local file locks."""
+        self._client.close()
 
     def _ensure_meta(self) -> None:
         from qdrant_client import models
@@ -397,7 +409,11 @@ class QdrantVectorStore:
         return self._client.count(collection_name=self._collection, exact=True).count
 
 
-def build_vector_store(settings: Settings) -> VectorStoreProtocol:
+def build_vector_store(
+    settings: Settings,
+    *,
+    reset: bool = False,
+) -> VectorStoreProtocol:
     if settings.vector_store == "qdrant":
         return QdrantVectorStore(
             path=settings.qdrant_path if not settings.qdrant_url else None,
@@ -405,9 +421,13 @@ def build_vector_store(settings: Settings) -> VectorStoreProtocol:
             api_key=settings.qdrant_api_key or None,
             collection=settings.collection_name,
             embedding_model=settings.embedding_model,
+            reset_on_init=reset,
         )
-    return ChromaVectorStore(
+    store = ChromaVectorStore(
         settings.chroma_path,
         settings.collection_name,
         settings.embedding_model,
     )
+    if reset:
+        store.reset()
+    return store

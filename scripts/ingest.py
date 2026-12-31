@@ -34,15 +34,6 @@ def _create_store(path: str, collection_name: str, embedding_model: str):
     return ChromaVectorStore(path, collection_name, embedding_model)
 
 
-def _reset_store(settings) -> None:
-    if getattr(settings, "vector_store", "chroma") == "qdrant":
-        from project_assistant.rag.store import build_vector_store
-
-        build_vector_store(settings).reset()
-    else:
-        _delete_collection_if_exists(settings.chroma_path, settings.collection_name)
-
-
 async def main(reset: bool = False) -> None:
     started = perf_counter()
     settings = get_settings()
@@ -64,20 +55,25 @@ async def main(reset: bool = False) -> None:
         [chunk.text for chunk in chunks]
     )
 
-    if reset:
-        _reset_store(settings)
-
     if getattr(settings, "vector_store", "chroma") == "qdrant":
         from project_assistant.rag.store import build_vector_store
 
-        store = build_vector_store(settings)
+        store = build_vector_store(settings, reset=reset)
+        try:
+            store.upsert(chunks, embeddings)
+        finally:
+            close_fn = getattr(store, "close", None)
+            if callable(close_fn):
+                close_fn()
     else:
+        if reset:
+            _delete_collection_if_exists(settings.chroma_path, settings.collection_name)
         store = _create_store(
             settings.chroma_path,
             settings.collection_name,
             settings.embedding_model,
         )
-    store.upsert(chunks, embeddings)
+        store.upsert(chunks, embeddings)
 
     current_count = sum(document.is_current for document in documents)
     superseded_count = len(documents) - current_count

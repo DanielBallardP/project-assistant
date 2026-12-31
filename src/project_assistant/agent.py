@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
@@ -14,7 +15,7 @@ from project_assistant.config import get_settings
 from project_assistant.llm import EmbeddingClient, get_embedding_client
 from project_assistant.rag.answering import ABSTAIN_ANSWER, build_context
 from project_assistant.rag.retrieval import retrieve
-from project_assistant.rag.store import Hit, VectorStore
+from project_assistant.rag.store import Hit, SearchMode, VectorStore
 from project_assistant.sql_tool import QueryResult, SqlToolError, run_query
 
 DB_PATH = Path(__file__).resolve().parents[2] / "data" / "project.db"
@@ -79,6 +80,7 @@ def make_tools(
     store_factory: Callable[[], VectorStore] | None = None,
     db_path: Path | None = None,
     collected_hits: list[Hit] | None = None,
+    search_mode: SearchMode | None = None,
 ) -> list:
     """Create the two tools for ONE request.
 
@@ -96,8 +98,19 @@ def make_tools(
         specifications, quality manuals). Use for questions about procedures,
         test results, weld seams, pressures and revisions. The query should be
         in German."""
+        retrieve_kwargs: dict[str, object] = {}
+        if search_mode is not None:
+            params = inspect.signature(retrieve).parameters
+            if "search_mode" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                retrieve_kwargs["search_mode"] = search_mode
         hits = await retrieve(
-            query, embeddings=embedding_client, store=make_store(), role=role
+            query,
+            embeddings=embedding_client,
+            store=make_store(),
+            role=role,
+            **retrieve_kwargs,
         )
         if collected_hits is not None:
             collected_hits.extend(hits)
@@ -146,6 +159,7 @@ def build_agent(
     store_factory: Callable[[], VectorStore] | None = None,
     db_path: Path | None = None,
     collected_hits: list[Hit] | None = None,
+    search_mode: SearchMode | None = None,
 ):
     """Build the graph for one request: agent -> (tools -> agent)* -> end."""
     tools = make_tools(
@@ -154,6 +168,7 @@ def build_agent(
         store_factory=store_factory,
         db_path=db_path,
         collected_hits=collected_hits,
+        search_mode=search_mode,
     )
     chat_model = llm if llm is not None else get_chat_model()
     llm_with_tools = chat_model.bind_tools(tools)

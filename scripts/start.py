@@ -33,7 +33,12 @@ def _needs_ingest() -> bool:
     except ValueError:
         # Configured embedding model changed since the index was built.
         return True
-    return store.count() == 0
+    try:
+        return store.count() == 0
+    finally:
+        close_fn = getattr(store, "close", None)
+        if callable(close_fn):
+            close_fn()
 
 
 def bootstrap() -> None:

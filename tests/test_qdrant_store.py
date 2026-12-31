@@ -120,12 +120,64 @@ def test_qdrant_rbac_and_is_current_filters() -> None:
     assert [h.doc_id for h in hits] == ["WPS-014-B"]
 
 
-def test_qdrant_embedding_model_mismatch_raises(tmp_path) -> None:
+def test_qdrant_embedding_model_mismatch_raises_and_reset_rebuilds(tmp_path) -> None:
     path = str(tmp_path / "qdrant")
     store = QdrantVectorStore(
         path=path, collection="mismatch", embedding_model="model-a"
     )
-    del store
+    store.close()
 
     with pytest.raises(ValueError, match="embedding model"):
         QdrantVectorStore(path=path, collection="mismatch", embedding_model="model-b")
+
+    # Opening with reset_on_init=True cleanly rebuilds the mismatched on-disk store
+    rebuilt = QdrantVectorStore(
+        path=path,
+        collection="mismatch",
+        embedding_model="model-b",
+        reset_on_init=True,
+    )
+    assert rebuilt.count() == 0
+    rebuilt.close()
+
+
+def test_chat_stream_forwards_configured_search_mode() -> None:
+    from fastapi.testclient import TestClient
+
+    from project_assistant.config import Settings, get_settings
+    from project_assistant.llm import StreamDelta, get_embedding_client, get_llm_client
+    from project_assistant.main import create_app, get_vector_store_factory
+    from project_assistant.rag.store import Hit
+
+    seen_modes: list[str] = []
+
+    class _RecordingStore:
+        def query(
+            self,
+            *,
+            embedding: list[float],
+            k: int,
+            where: dict | None,
+            query_text: str | None = None,
+            search_mode: str = "hybrid",
+        ) -> list[Hit]:
+            seen_modes.append(search_mode)
+            return []
+
+    class _FakeEmbeddings:
+        async def embed_query(self, query: str) -> list[float]:
+            return [0.1, 0.2]
+
+    class _FakeLLM:
+        async def chat_stream(self, messages):
+            yield StreamDelta(text="ok")
+
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: Settings(search_mode="dense")
+    app.dependency_overrides[get_embedding_client] = _FakeEmbeddings
+    app.dependency_overrides[get_llm_client] = _FakeLLM
+    app.dependency_overrides[get_vector_store_factory] = lambda: _RecordingStore
+
+    response = TestClient(app).post("/chat/stream", json={"message": "F-12"})
+    assert response.status_code == 200
+    assert seen_modes == ["dense"]
