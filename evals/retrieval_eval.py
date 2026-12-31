@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from project_assistant.config import get_settings
 from project_assistant.llm import get_embedding_client
 from project_assistant.rag.retrieval import retrieve
-from project_assistant.rag.store import VectorStore
+from project_assistant.rag.store import SearchMode, build_vector_store
 
 QUESTIONS_FILE = Path(__file__).resolve().parent / "questions.yaml"
 RETRIEVAL_CATEGORIES = {"doc", "combined", "outdated_revision", "permission"}
@@ -115,11 +115,11 @@ def print_report(results: list[Result]) -> None:
     print(f"{'overall':<18} {total}/{len(results)}  ({total / len(results):.0%})")
 
 
-async def run(k: int, only: str | None) -> list[Result]:
+async def run(
+    k: int, only: str | None, search_mode: SearchMode = "hybrid"
+) -> list[Result]:
     settings = get_settings()
-    store = VectorStore(
-        settings.chroma_path, settings.collection_name, settings.embedding_model
-    )
+    store = build_vector_store(settings)
     embeddings = get_embedding_client()
     questions = [
         q
@@ -129,7 +129,12 @@ async def run(k: int, only: str | None) -> list[Result]:
     results: list[Result] = []
     for q in questions:
         hits = await retrieve(
-            q.question, embeddings=embeddings, store=store, role=q.user_role, k=k
+            q.question,
+            embeddings=embeddings,
+            store=store,
+            role=q.user_role,
+            k=k,
+            search_mode=search_mode,
         )
         results.append(score(q, unique_in_order([h.doc_id for h in hits])))
     return results
@@ -140,9 +145,10 @@ if __name__ == "__main__":
     parser.add_argument("--k", type=int, default=4)
     parser.add_argument("--only")
     parser.add_argument("--min-hit-rate", type=float, default=0.0)
+    parser.add_argument("--search-mode", choices=["dense", "hybrid"], default="hybrid")
     args = parser.parse_args()
 
-    all_results = asyncio.run(run(args.k, args.only))
+    all_results = asyncio.run(run(args.k, args.only, search_mode=args.search_mode))
     if not all_results:
         sys.exit("No retrieval questions selected.")
     print_report(all_results)

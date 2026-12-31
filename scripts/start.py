@@ -12,7 +12,7 @@ from pathlib import Path
 import uvicorn
 
 from project_assistant.config import get_settings
-from project_assistant.rag.store import VectorStore
+from project_assistant.rag.store import build_vector_store
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "data" / "project.db"
@@ -20,18 +20,25 @@ DB_PATH = ROOT / "data" / "project.db"
 
 def _needs_ingest() -> bool:
     settings = get_settings()
-    if not Path(settings.chroma_path).exists():
+    if settings.vector_store == "chroma" and not Path(settings.chroma_path).exists():
+        return True
+    if (
+        settings.vector_store == "qdrant"
+        and not settings.qdrant_url
+        and not Path(settings.qdrant_path).exists()
+    ):
         return True
     try:
-        store = VectorStore(
-            settings.chroma_path,
-            settings.collection_name,
-            settings.embedding_model,
-        )
+        store = build_vector_store(settings)
     except ValueError:
         # Configured embedding model changed since the index was built.
         return True
-    return store.count() == 0
+    try:
+        return store.count() == 0
+    finally:
+        close_fn = getattr(store, "close", None)
+        if callable(close_fn):
+            close_fn()
 
 
 def bootstrap() -> None:
@@ -43,7 +50,11 @@ def bootstrap() -> None:
         )
 
     if _needs_ingest():
-        print("Bootstrapping ChromaDB index from data/docs ...", flush=True)
+        settings = get_settings()
+        print(
+            f"Bootstrapping {settings.vector_store} index from data/docs ...",
+            flush=True,
+        )
         subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "ingest.py"), "--reset"],
             check=True,

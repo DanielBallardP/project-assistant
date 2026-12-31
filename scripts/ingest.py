@@ -29,9 +29,9 @@ def _delete_collection_if_exists(path: str, collection_name: str) -> None:
 
 
 def _create_store(path: str, collection_name: str, embedding_model: str):
-    from project_assistant.rag.store import VectorStore
+    from project_assistant.rag.store import ChromaVectorStore
 
-    return VectorStore(path, collection_name, embedding_model)
+    return ChromaVectorStore(path, collection_name, embedding_model)
 
 
 async def main(reset: bool = False) -> None:
@@ -55,15 +55,25 @@ async def main(reset: bool = False) -> None:
         [chunk.text for chunk in chunks]
     )
 
-    if reset:
-        _delete_collection_if_exists(settings.chroma_path, settings.collection_name)
+    if getattr(settings, "vector_store", "chroma") == "qdrant":
+        from project_assistant.rag.store import build_vector_store
 
-    store = _create_store(
-        settings.chroma_path,
-        settings.collection_name,
-        settings.embedding_model,
-    )
-    store.upsert(chunks, embeddings)
+        store = build_vector_store(settings, reset=reset)
+        try:
+            store.upsert(chunks, embeddings)
+        finally:
+            close_fn = getattr(store, "close", None)
+            if callable(close_fn):
+                close_fn()
+    else:
+        if reset:
+            _delete_collection_if_exists(settings.chroma_path, settings.collection_name)
+        store = _create_store(
+            settings.chroma_path,
+            settings.collection_name,
+            settings.embedding_model,
+        )
+        store.upsert(chunks, embeddings)
 
     current_count = sum(document.is_current for document in documents)
     superseded_count = len(documents) - current_count

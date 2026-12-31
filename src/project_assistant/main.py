@@ -1,6 +1,7 @@
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
@@ -37,7 +38,7 @@ from project_assistant.rag.answering import (
     to_sources,
 )
 from project_assistant.rag.retrieval import retrieve
-from project_assistant.rag.store import Hit, VectorStore
+from project_assistant.rag.store import Hit, VectorStoreProtocol, build_vector_store
 from project_assistant.rate_limit import enforce_rate_limit
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -78,11 +79,41 @@ async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
+@lru_cache
+def _get_cached_vector_store(
+    vector_store: str,
+    chroma_path: str,
+    qdrant_path: str,
+    qdrant_url: str,
+    qdrant_api_key: str,
+    collection_name: str,
+    embedding_model: str,
+) -> VectorStoreProtocol:
+    """Reuse one vector store client per config so local Qdrant file locks don't collide."""
+    return build_vector_store(
+        Settings(
+            vector_store=vector_store,  # type: ignore[arg-type]
+            chroma_path=chroma_path,
+            qdrant_path=qdrant_path,
+            qdrant_url=qdrant_url,
+            qdrant_api_key=qdrant_api_key,
+            collection_name=collection_name,
+            embedding_model=embedding_model,
+        )
+    )
+
+
 def get_vector_store_factory(
     settings: Annotated[Settings, Depends(get_settings)],
-) -> Callable[[], VectorStore]:
-    return lambda: VectorStore(
-        settings.chroma_path, settings.collection_name, settings.embedding_model
+) -> Callable[[], VectorStoreProtocol]:
+    return lambda: _get_cached_vector_store(
+        settings.vector_store,
+        settings.chroma_path,
+        settings.qdrant_path,
+        settings.qdrant_url,
+        settings.qdrant_api_key,
+        settings.collection_name,
+        settings.embedding_model,
     )
 
 
@@ -229,10 +260,11 @@ def create_app() -> FastAPI:
     @app.post("/chat/stream", dependencies=[Depends(enforce_rate_limit)])
     async def chat_stream(
         request: ChatRequest,
+        settings: Annotated[Settings, Depends(get_settings)],
         llm: Annotated[LLMClient, Depends(get_llm_client)],
         embeddings: Annotated[EmbeddingClient, Depends(get_embedding_client)],
         store_factory: Annotated[
-            Callable[[], VectorStore], Depends(get_vector_store_factory)
+            Callable[[], VectorStoreProtocol], Depends(get_vector_store_factory)
         ],
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> StreamingResponse:
@@ -245,6 +277,7 @@ def create_app() -> FastAPI:
                     embeddings=embeddings,
                     store=store,
                     role=user.role,
+                    search_mode=settings.search_mode,
                 )
             except Exception:
                 logger.exception("Document retrieval failed")
@@ -297,10 +330,11 @@ def create_app() -> FastAPI:
     @app.post("/agent/stream", dependencies=[Depends(enforce_rate_limit)])
     async def agent_stream(
         request: ChatRequest,
+        settings: Annotated[Settings, Depends(get_settings)],
         chat_model: Annotated[BaseChatModel, Depends(get_chat_model)],
         embeddings: Annotated[EmbeddingClient, Depends(get_embedding_client)],
         store_factory: Annotated[
-            Callable[[], VectorStore], Depends(get_vector_store_factory)
+            Callable[[], VectorStoreProtocol], Depends(get_vector_store_factory)
         ],
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> StreamingResponse:
@@ -315,6 +349,7 @@ def create_app() -> FastAPI:
                     embeddings=embeddings,
                     store_factory=store_factory,
                     collected_hits=collected_hits,
+                    search_mode=settings.search_mode,
                 )
                 async for update in agent.astream(
                     {"messages": [("user", request.message)]},
