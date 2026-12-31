@@ -12,6 +12,7 @@ wheels/
 # Misc files
 .env
 data/chroma*/
+data/qdrant*/
 raw_*.txt
 body.json
 data/project.db
