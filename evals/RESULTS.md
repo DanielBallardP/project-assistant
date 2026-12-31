@@ -55,3 +55,22 @@ First run: agent 32/39, plain RAG 27/39. Two agent expectations (q02, q08) asked
 - q08 rag: contains 'Lieferverzug' x3, contains 'Rohrwerk Steyrtal GmbH' x1
 - q11 agent: completed x1, number 531.5 x1
 - q11 rag: number 531.5 x3
+
+## Dense vs Hybrid retrieval (Qdrant)
+
+Exact-identifier and material-code queries (`q14`: `F-12`, `q15`: `1.4571`, `q16`: `G3Si1`, `q17`: `P235GH`) were added to `evals/questions.yaml` to evaluate Qdrant hybrid search (dense + BM25/sparse fused via RRF) against dense-only retrieval.
+
+> Note: Live embedding API calls are unavailable in the offline CI sandbox, so end-to-end hit rates must be recorded after running ingestion against a configured embedding endpoint.
+
+Commands to reproduce locally:
+
+```bash
+PA_VECTOR_STORE=qdrant uv run python scripts/ingest.py --reset
+PA_VECTOR_STORE=qdrant uv run python evals/retrieval_eval.py --search-mode dense
+PA_VECTOR_STORE=qdrant uv run python evals/retrieval_eval.py --search-mode hybrid
+```
+
+| Search mode | Hit rate | Notes |
+|---|---|---|
+| dense | pending live run | Baseline dense cosine similarity |
+| hybrid | pending live run | Dense + deterministic sparse BM25 fused with RRF |

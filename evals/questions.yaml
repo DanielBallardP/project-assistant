@@ -77,3 +77,28 @@
   category: unanswerable
   question: "Wie ist das Wetter in Linz?"
   expected_behavior: abstain
+
+- id: q14
+  category: doc
+  question: "Welche Flanschverbindungen wie F-12 wurden vor der Druckprüfung von Strang A nachgezogen?"
+  expected_contains: ["F-12", "F-17"]
+  expected_sources: ["PP-2041-A"]
+
+- id: q15
+  category: doc
+  question: "Welches Schweißverfahren (WPS) gilt für Edelstahl 1.4571?"
+  expected_contains: ["1.4571", "WPS-014"]
+  expected_sources: ["WPS-014-B"]
+  forbidden_sources: ["WPS-014-A"]
+
+- id: q16
+  category: doc
+  question: "In welcher WPS wird der Schweißzusatz G3Si1 verwendet?"
+  expected_contains: ["G3Si1", "P235GH"]
+  expected_sources: ["WPS-021"]
+
+- id: q17
+  category: doc
+  question: "Welches Projekt nutzt den Grundwerkstoff P235GH?"
+  expected_contains: ["P235GH"]
+  expected_sources: ["PB-2043"]

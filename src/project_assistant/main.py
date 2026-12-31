@@ -37,7 +37,7 @@ from project_assistant.rag.answering import (
     to_sources,
 )
 from project_assistant.rag.retrieval import retrieve
-from project_assistant.rag.store import Hit, VectorStore
+from project_assistant.rag.store import Hit, VectorStoreProtocol, build_vector_store
 from project_assistant.rate_limit import enforce_rate_limit
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -80,10 +80,8 @@ async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
 
 def get_vector_store_factory(
     settings: Annotated[Settings, Depends(get_settings)],
-) -> Callable[[], VectorStore]:
-    return lambda: VectorStore(
-        settings.chroma_path, settings.collection_name, settings.embedding_model
-    )
+) -> Callable[[], VectorStoreProtocol]:
+    return lambda: build_vector_store(settings)
 
 
 class HealthResponse(BaseModel):
@@ -232,7 +230,7 @@ def create_app() -> FastAPI:
         llm: Annotated[LLMClient, Depends(get_llm_client)],
         embeddings: Annotated[EmbeddingClient, Depends(get_embedding_client)],
         store_factory: Annotated[
-            Callable[[], VectorStore], Depends(get_vector_store_factory)
+            Callable[[], VectorStoreProtocol], Depends(get_vector_store_factory)
         ],
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> StreamingResponse:
@@ -300,7 +298,7 @@ def create_app() -> FastAPI:
         chat_model: Annotated[BaseChatModel, Depends(get_chat_model)],
         embeddings: Annotated[EmbeddingClient, Depends(get_embedding_client)],
         store_factory: Annotated[
-            Callable[[], VectorStore], Depends(get_vector_store_factory)
+            Callable[[], VectorStoreProtocol], Depends(get_vector_store_factory)
         ],
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> StreamingResponse:

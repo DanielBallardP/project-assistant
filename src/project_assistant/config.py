@@ -29,7 +29,12 @@ class Settings(BaseSettings):
     embedding_document_prefix: str = ""
 
     # RAG settings
+    vector_store: Literal["chroma", "qdrant"] = "chroma"
     chroma_path: str = "data/chroma"
+    qdrant_path: str = "data/qdrant"
+    qdrant_url: str = ""
+    qdrant_api_key: str = ""
+    search_mode: Literal["dense", "hybrid"] = "hybrid"
     collection_name: str = "docs"
 
     # Chunking strategy settings
