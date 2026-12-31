@@ -77,3 +77,28 @@
   category: unanswerable
   question: "Wie ist das Wetter in Linz?"
   expected_behavior: abstain
+
+- id: q14
+  category: doc
+  question: "In welchem Prüfprotokoll werden die Flanschverbindungen F-12 und F-17 erwähnt?"
+  expected_contains: ["F-12", "F-17"]
+  expected_sources: ["PP-2041-A"]
+
+- id: q15
+  category: doc
+  question: "Welche aktuelle WPS gilt für das WIG-Schweißen von Edelstahl 1.4571?"
+  expected_contains: ["1.4571"]
+  expected_sources: ["WPS-014-B"]
+  forbidden_sources: ["WPS-014-A"]
+
+- id: q16
+  category: doc
+  question: "In welcher Schweißanweisung wird der Schweißzusatz G3Si1 verwendet?"
+  expected_contains: ["G3Si1"]
+  expected_sources: ["WPS-021"]
+
+- id: q17
+  category: doc
+  question: "Welche WPS beschreibt das MAG-Schweißen für den Grundwerkstoff P235GH?"
+  expected_contains: ["P235GH"]
+  expected_sources: ["WPS-021"]

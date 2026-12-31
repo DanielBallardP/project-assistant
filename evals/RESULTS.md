@@ -55,3 +55,14 @@ First run: agent 32/39, plain RAG 27/39. Two agent expectations (q02, q08) asked
 - q08 rag: contains 'Lieferverzug' x3, contains 'Rohrwerk Steyrtal GmbH' x1
 - q11 agent: completed x1, number 531.5 x1
 - q11 rag: number 531.5 x3
+
+## Dense vs. Hybrid retrieval (Qdrant)
+
+Exact-identifier retrieval questions (`q14` `F-12`, `q15` `1.4571`, `q16` `G3Si1`, `q17` `P235GH`) were added to `evals/questions.yaml`, and `evals/retrieval_eval.py` now supports `--search-mode dense|hybrid`.
+
+| Search mode | Hit rate (k=4) | Notes |
+|---|---|---|
+| `dense` | _Pending live embedding run_ | Run `PA_VECTOR_STORE=qdrant uv run python evals/retrieval_eval.py --search-mode dense` with a configured embedding server |
+| `hybrid` | _Pending live embedding run_ | Run `PA_VECTOR_STORE=qdrant uv run python evals/retrieval_eval.py --search-mode hybrid` with a configured embedding server |
+
+Note: the offline CI sandbox cannot reach an external embedding API, so live dense vs. hybrid benchmark numbers should be filled in after running the commands above against the configured embedding model.

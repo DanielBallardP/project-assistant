@@ -29,7 +29,11 @@ class Settings(BaseSettings):
     embedding_document_prefix: str = ""
 
     # RAG settings
+    vector_store: Literal["chroma", "qdrant"] = "chroma"
     chroma_path: str = "data/chroma"
+    qdrant_path: str = "data/qdrant"  # supports ":memory:" for in-memory usage
+    qdrant_url: str = ""  # optional remote Qdrant URL (overrides qdrant_path)
+    qdrant_api_key: str = ""  # optional API key for remote Qdrant
     collection_name: str = "docs"
 
     # Chunking strategy settings

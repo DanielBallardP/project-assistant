@@ -55,14 +55,31 @@ async def main(reset: bool = False) -> None:
         [chunk.text for chunk in chunks]
     )
 
+    vector_store = getattr(settings, "vector_store", "chroma")
     if reset:
-        _delete_collection_if_exists(settings.chroma_path, settings.collection_name)
+        if vector_store == "qdrant":
+            from project_assistant.rag.store import QdrantVectorStore
 
-    store = _create_store(
-        settings.chroma_path,
-        settings.collection_name,
-        settings.embedding_model,
-    )
+            QdrantVectorStore(
+                collection=settings.collection_name,
+                embedding_model=settings.embedding_model,
+                path=settings.qdrant_path,
+                url=settings.qdrant_url or None,
+                api_key=settings.qdrant_api_key or None,
+            ).reset()
+        else:
+            _delete_collection_if_exists(settings.chroma_path, settings.collection_name)
+
+    if vector_store == "qdrant":
+        from project_assistant.rag.store import build_vector_store
+
+        store = build_vector_store(settings)
+    else:
+        store = _create_store(
+            settings.chroma_path,
+            settings.collection_name,
+            settings.embedding_model,
+        )
     store.upsert(chunks, embeddings)
 
     current_count = sum(document.is_current for document in documents)
