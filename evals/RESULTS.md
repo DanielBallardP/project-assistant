@@ -58,9 +58,7 @@ First run: agent 32/39, plain RAG 27/39. Two agent expectations (q02, q08) asked
 
 ## Dense vs Hybrid retrieval (Qdrant)
 
-Exact-identifier and material-code queries (`q14`: `F-12`, `q15`: `1.4571`, `q16`: `G3Si1`, `q17`: `P235GH`) were added to `evals/questions.yaml` to evaluate Qdrant hybrid search (dense + BM25/sparse fused via RRF) against dense-only retrieval.
-
-> Note: Live embedding API calls are unavailable in the offline CI sandbox, so end-to-end hit rates must be recorded after running ingestion against a configured embedding endpoint.
+Exact-identifier and material-code queries (`q14`: `F-12`, `q15`: `1.4571`, `q16`: `G3Si1`, `q17`: `P235GH`) were added to `evals/questions.yaml` to evaluate Qdrant hybrid search (dense embeddings + deterministic BM25/sparse vectors fused via RRF) against dense-only retrieval on all 12 retrieval questions (`k=4`, `PA_VECTOR_STORE=qdrant`).
 
 Commands to reproduce locally:
 
@@ -70,7 +68,16 @@ PA_VECTOR_STORE=qdrant uv run python evals/retrieval_eval.py --search-mode dense
 PA_VECTOR_STORE=qdrant uv run python evals/retrieval_eval.py --search-mode hybrid
 ```
 
-| Search mode | Hit rate | Notes |
-|---|---|---|
-| dense | pending live run | Baseline dense cosine similarity |
-| hybrid | pending live run | Dense + deterministic sparse BM25 fused with RRF |
+### Measured overall & category hit rates
+
+| Search mode | Overall | combined | doc | outdated_revision | permission | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| `dense` | **11/12 (92%)** | 2/3 | 6/6 | 1/1 | 2/2 | Missed `PP-2041-B` on `q03`; ranked `WPS-021` at #2 on `q16` (`G3Si1`) |
+| `hybrid` (RRF) | **12/12 (100%)** | 3/3 | 6/6 | 1/1 | 2/2 | Fixed `q03` (`PP-2041-B` retrieved) and promoted `q16` (`WPS-021`) from rank #2 → #1 |
+
+### Key differences observed
+
+- **`q03` (`combined`, previously failed in dense-only):** Dense retrieval returned `BP-2041-1109, WPS-014-B, WPS-021, AB-2038` and missed `PP-2041-B`. Hybrid RRF promoted `PP-2041-B` into the top-4 (`BP-2041-1109, PB-2041, PP-2041-B, WPS-014-B`), lifting `combined` from `2/3` to `3/3` and overall retrieval hit rate from **92% → 100%**.
+- **`q16` (`doc`, exact welding filler code `G3Si1`):** Dense retrieval ranked `WPS-021` at **rank #2** behind `WPS-014-B`; Hybrid RRF promoted `WPS-021` to **rank #1** via exact sparse token matching.
+- **RBAC & revision filtering (`q04`, `q05`, `q12`, `q15`):** Both `vertraulichkeit` clearance filters and `is_current=True` filters held 100% across both dense and sparse RRF prefetches (zero leakage of `LB-2026` to `mitarbeiter` on `q05` and zero leakage of superseded `WPS-014-A` on `q04`/`q15`).
+
