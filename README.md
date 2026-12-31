@@ -4,7 +4,7 @@
 
 A small assistant for project managers in industrial plant construction. It answers German questions from two sources: internal documents (test reports, work procedures, meeting minutes) and a project database (booked hours, material, open items). It cites the documents it used, respects document confidentiality, and says so when it does not know.
 
-Runs either **fully locally** (LM Studio, local ChromaDB, local SQLite) or **containerized in the cloud** (Google Cloud Run + Gemini API + Microsoft Entra ID). All data is synthetic.
+Runs either **fully locally** (LM Studio, local ChromaDB or Qdrant with Hybrid RRF search, local SQLite) or **containerized in the cloud** (Google Cloud Run + Gemini API + Microsoft Entra ID). All data is synthetic.
 
 ## Live demo
 
@@ -21,7 +21,7 @@ Open the **public showcase** above and try these four German prompts (taken from
 
 1. **Role-based confidentiality & fail-closed RBAC** *(Agent or Plain RAG)*
    > `Welche Bewertung hat die Rohrwerk Steyrtal GmbH in der Lieferantenbewertung 2026?`
-   - **Peter Gruber (`Mitarbeiter`):** Abstains (*„Dazu finde ich nichts in den Dokumenten.“*) — the confidential supplier evaluation (`LB-2026`) is excluded inside ChromaDB before the LLM ever sees it.
+   - **Peter Gruber (`Mitarbeiter`):** Abstains (*„Dazu finde ich nichts in den Dokumenten.“*) — the confidential supplier evaluation (`LB-2026`) is excluded inside the vector store (ChromaDB / Qdrant) before the LLM ever sees it.
    - **Sabine Wimmer (`Projektleitung`):** Answers **Gesamtnote 3,2** (71 % Liefertreue) with clickable citation **`[LB-2026]`**.
    - **Ohne Rolle (`403-Test`):** Blocked with **HTTP 403** (*„Zugriff verweigert“*) — a valid JWT without an assigned App Role fails closed.
 
@@ -56,7 +56,8 @@ flowchart LR
     AGENT -->|"search_documents<br/>(server-bound role)"| RAG
     AGENT -->|"query_database"| SQL["SQL tool<br/>SELECT / WITH only"]
     RAG --> EMB["Embeddings<br/>bge-m3 / gemini-embedding-001"]
-    RAG --> CHROMA[("Chroma index<br/>role + is_current filter")]
+    RAG --> STORE[("Vector store: Qdrant / Chroma<br/>dense + BM25 sparse RRF<br/>role + is_current filter")]
+    RAG --> RERANK["Reranker hook<br/>(default NoOpReranker)"]
     SQL --> DB[("SQLite<br/>read-only + authorizer")]
 ```
 
@@ -80,11 +81,19 @@ uv sync
 cp env.example .env          # then set PA_LLM_MODEL to the ID shown by LM Studio
 ```
 
-Prepare the data once:
+Prepare the data once (defaults to ChromaDB; set `PA_VECTOR_STORE=qdrant` for Qdrant + Hybrid Dense/BM25 RRF search):
 
 ```powershell
 uv run python scripts/build_db.py          # SQLite database from data/schema.sql and data/sql/*.csv
 uv run python scripts/ingest.py --reset    # chunk, embed and index data/docs
+```
+
+To enable **Qdrant + Hybrid Search** (local disk `data/qdrant` by default, or remote via `PA_QDRANT_URL` + `PA_QDRANT_API_KEY`):
+
+```powershell
+$env:PA_VECTOR_STORE = "qdrant"
+$env:PA_SEARCH_MODE = "hybrid"             # "hybrid" (default, Dense + BM25/Sparse RRF) or "dense"
+uv run python scripts/ingest.py --reset
 ```
 
 Run the app and open http://127.0.0.1:8000:
@@ -125,17 +134,19 @@ In `entra` mode, `X-Demo-Role` is completely ignored. FastAPI fetches and caches
 
 ## Cloud deployment (Docker & Google Cloud Run)
 
-The repository includes a non-root `python:3.13-slim` + `uv` [`Dockerfile`](Dockerfile) and an auto-bootstrap entrypoint (`scripts/start.py`) that builds `data/project.db` and embeds `data/docs/*.md` into ChromaDB on first boot (~3 seconds with Gemini embeddings), then starts Uvicorn on `$PORT`.
+The repository includes a non-root `python:3.13-slim` + `uv` [`Dockerfile`](Dockerfile) and an auto-bootstrap entrypoint (`scripts/start.py`) that builds `data/project.db` and embeds `data/docs/*.md` into the configured vector store (ChromaDB or Qdrant) on first boot (~3 seconds with Gemini embeddings), then starts Uvicorn on `$PORT`.
 
 To run against Google Gemini (e.g. on Google Cloud Run in `europe-west1` with `min-instances=0`, `max-instances=1`, `1 GiB` RAM, and request-based billing):
 
 - Set `PA_LLM_PROVIDER=gemini`, `PA_LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`, `PA_LLM_API_KEY=<key>`, `PA_LLM_MODEL=gemini-3.5-flash-lite`, `PA_EMBEDDING_MODEL=gemini-embedding-001`, and `PA_RATE_LIMIT_PER_MINUTE=20`.
+- Optionally set `PA_VECTOR_STORE=qdrant` (`PA_SEARCH_MODE=hybrid`) with either local disk (`PA_QDRANT_PATH`) or a managed Qdrant endpoint (`PA_QDRANT_URL` + `PA_QDRANT_API_KEY`).
 - For the **public showcase service**, set `PA_AUTH_MODE=entra` and `PA_ENABLE_MOCK_OIDC=true`.
 - For the **Microsoft Entra ID service**, set `PA_AUTH_MODE=entra`, `PA_ENTRA_TENANT_ID`, and `PA_ENTRA_CLIENT_ID` (leave `PA_ENABLE_MOCK_OIDC` unset so `/mock-oidc` is not mounted), and register the service's HTTPS URL as a SPA Redirect URI in Entra ID.
 
 ## Design decisions
 
 - **Provider-independent LLM & auth layers.** Both LLM access (`LLMClient` / `BaseChatModel`) and JWT verification (`TokenVerifier`) sit behind small Python protocols, and tests use fakes or ephemeral RSA-2048 keys. `PA_LLM_PROVIDER=openai_compatible` talks to LM Studio or any OpenAI-compatible server; `PA_LLM_PROVIDER=gemini` uses native `ChatGoogleGenerativeAI` for the LangGraph agent so Gemini 3.x multi-turn `thought_signature` metadata is preserved across tool calls. In `entra` mode, the exact same `JwksTokenVerifier` runs against real Microsoft Entra ID and Mock OIDC with zero mock branches in production auth code.
+- **Pluggable vector store, Hybrid RRF search & Reranker hook.** `src/project_assistant/rag/store.py` defines `VectorStoreProtocol` implemented by both `ChromaVectorStore` (default, aliased as `VectorStore` for compatibility) and `QdrantVectorStore` (`PA_VECTOR_STORE=qdrant`, supporting `:memory:`, local `PA_QDRANT_PATH`, or remote `PA_QDRANT_URL` + `PA_QDRANT_API_KEY`). In `hybrid` mode (`PA_SEARCH_MODE=hybrid`, default), Qdrant fuses named dense vectors and deterministic offline BM25-style sparse vectors via `Prefetch` + `FusionQuery(Fusion.RRF)`, preserving exact `vertraulichkeit` RBAC and `is_current` payload filters on both prefetches. `src/project_assistant/rag/reranker.py` exposes a `Reranker` protocol (default `NoOpReranker`) wired into `retrieve()`.
 - **Retrieval.** Heading-aware chunking keeps tables whole, and every chunk starts with a context header (title, type, document ID, revision, project). Superseded revisions stay indexed but are filtered out by default.
 - **Embedding model chosen by measurement.** `bge-m3` separated two near-identical test reports (strand A and B) better than `nomic-embed-text` in a small comparison script (`scripts/embedding_check.py`).
 - **Citations vs. sources.** The UI shows the documents the answer actually cites as sources. Other retrieved documents are collapsed. Citations of documents that were never retrieved are logged and ignored.
@@ -158,8 +169,17 @@ To run against Google Gemini (e.g. on Google Cloud Run in `europe-west1` with `m
 
 Two checks, both under `evals/`:
 
-- `evals/retrieval_eval.py`: does retrieval return the right documents, and none that are forbidden for a role?
-- `evals/answer_eval.py`: 13 questions (document, SQL, combined, outdated revision, permission, unanswerable), 3 runs each, for both modes. The checks are deterministic: expected and forbidden text, numbers (German and English number formats; expected values are computed from the database), cited sources and forbidden sources.
+- `evals/retrieval_eval.py`: does retrieval return the right documents, and none that are forbidden for a role? Covers 12 retrieval questions in `evals/questions.yaml` (including exact industrial-identifier queries `q14`–`q17`: `F-12`, `1.4571`, `G3Si1`, `P235GH`) and supports `--search-mode dense|hybrid`.
+- `evals/answer_eval.py`: end-to-end answer evaluation across document, SQL, combined, outdated revision, permission, and unanswerable questions (3 runs each, both modes; baseline table below covers the original 13 questions). The checks are deterministic: expected and forbidden text, numbers (German and English number formats; expected values are computed from the database), cited sources and forbidden sources.
+
+**Qdrant Dense vs. Hybrid (BM25/Sparse RRF) retrieval (`12` retrieval questions, `k=4`):**
+
+| Search mode | Overall | combined | doc | outdated_revision | permission | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| `dense` | **11/12 (92%)** | 2/3 | 6/6 | 1/1 | 2/2 | Missed `PP-2041-B` on `q03`; `q16` (`G3Si1`) ranked `WPS-021` #2 |
+| `hybrid` (RRF) | **12/12 (100%)** | 3/3 | 6/6 | 1/1 | 2/2 | Fixed `q03` and promoted `q16` (`WPS-021`) from rank #2 → #1 |
+
+**End-to-end answer evaluation (original 13 questions × 3 runs):**
 
 | Category | Agent | Plain RAG |
 |---|---|---|
@@ -175,7 +195,7 @@ The first run scored 32/39 for the agent. Two expectations asked for details the
 
 ```powershell
 uv run pytest                                                                  # offline, no LM Studio or Azure needed
-uv run python -m evals.retrieval_eval                                          # needs the index and the embedding model
+uv run python -m evals.retrieval_eval --search-mode hybrid                     # needs the index and the embedding model (dense | hybrid)
 uv run python -m evals.answer_eval --modes agent --runs 3                      # needs the running app (start it without --reload)
 uv run python -m evals.answer_eval --mock-oidc-url http://127.0.0.1:8001       # run evals with real RS256 Bearer tokens
 uv run python -m evals.rescore                                                 # re-apply questions.yaml to saved answers
@@ -188,16 +208,16 @@ uv run python -m evals.report --file evals/results/answers.jsonl
 - SQLite stands in for a server database. A production version would use a read-only database login and the server's SQL dialect.
 - Local inference (via LM Studio) is slow: roughly 30 to 120 seconds per agent answer.
 - One of 15 agent runs of the "booked hours" question hit the step limit and returned an error (never a wrong number). The cause was unreachable database due to resource issues on the local machine.
-- The evaluation is small (13 questions) and uses synthetic data and string-based checks.
+- The evaluation is small (17 questions total in `evals/questions.yaml`: 12 retrieval + 5 SQL/unanswerable) and uses synthetic data and string-based checks.
 
 ## Project layout
 
 ```
-src/project_assistant/    app code: auth.py, mock_oidc.py, rate_limit.py, agent.py, sql_tool.py, llm.py, main.py, rag/, static/ (UI + MSAL.js)
+src/project_assistant/    app code: auth.py, mock_oidc.py, rate_limit.py, agent.py, sql_tool.py, llm.py, main.py, rag/ (store.py: Chroma + Qdrant RRF, reranker.py, retrieval.py, chunking.py), static/ (UI + MSAL.js)
 data/                     synthetic corpus (docs/), database seed data (sql/), schema.sql, facts.yaml
 scripts/                  start.py, ingest.py, build_db.py, seed_data.py, generate_docs.py, mock_oidc.py, run_agent.py, diagnostics
-evals/                    questions.yaml, retrieval and answer evaluation, RESULTS.md
-tests/                    offline tests with fake LLM, fake vector store, scripted fake chat model, rate-limiter tests, and ephemeral RSA JWTs
+evals/                    questions.yaml, retrieval_eval.py (--search-mode dense|hybrid), answer_eval.py, RESULTS.md
+tests/                    offline tests (fake LLM, fake vector store, in-memory Qdrant hybrid/RBAC/mismatch tests, rate-limiter tests, ephemeral RSA JWTs)
 .github/workflows/ci.yml  GitHub Actions CI running ruff and pytest on every push/PR
 Dockerfile                non-root Python 3.13 + uv container for Google Cloud Run
 ```
