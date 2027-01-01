@@ -52,7 +52,12 @@ class SqlToolError(Exception):
 
 
 class SqlAccessDeniedError(SqlToolError):
-    """A query attempted to read a column restricted for the caller's role."""
+    """A query was rejected by the SQLite authorizer (column, schema, or disallowed action)."""
+
+
+class _AuthorizerState(BaseModel):
+    blocked_targets: list[tuple[str, str]] = Field(default_factory=list)
+    blocked_actions: list[int] = Field(default_factory=list)
 
 
 class QueryResult(BaseModel):
@@ -87,13 +92,16 @@ class SqlEvidence(BaseModel):
 
 def make_authorizer(
     role: Role,
-) -> tuple[Callable[[int, str | None, str | None, str | None, str | None], int], list[tuple[str, str]]]:
+) -> tuple[
+    Callable[[int, str | None, str | None, str | None, str | None], int],
+    _AuthorizerState,
+]:
     """Build a per-request SQLite authorizer enforcing action and column RBAC."""
     if role not in ROLE_DENIED_COLUMNS:
         raise ValueError(f"Unknown role: {role}")
 
     denied_for_role = ROLE_DENIED_COLUMNS[role]
-    blocked_targets: list[tuple[str, str]] = []
+    state = _AuthorizerState()
 
     def _authorize(
         action: int,
@@ -103,19 +111,20 @@ def make_authorizer(
         source: str | None,
     ) -> int:
         if action not in _ALLOWED_ACTIONS:
+            state.blocked_actions.append(action)
             return sqlite3.SQLITE_DENY
         if action == sqlite3.SQLITE_READ:
             table = (arg1 or "").lower()
             column = (arg2 or "").lower()
             if table in _DENIED_SYSTEM_TABLES:
-                blocked_targets.append((table, column))
+                state.blocked_targets.append((table, column))
                 return sqlite3.SQLITE_DENY
             if (table, column) in denied_for_role:
-                blocked_targets.append((table, column))
+                state.blocked_targets.append((table, column))
                 return sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_OK
 
-    return _authorize, blocked_targets
+    return _authorize, state
 
 
 def authorizer(action, arg1, arg2, db_name, source) -> int:
@@ -139,7 +148,7 @@ def run_query(
     if not statement.lower().startswith(("select", "with")):
         raise SqlToolError("Only SELECT queries are allowed.")
 
-    auth_callback, blocked_columns = make_authorizer(role)
+    auth_callback, auth_state = make_authorizer(role)
 
     conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
@@ -150,10 +159,12 @@ def run_query(
             cursor = conn.execute(statement)
             fetched = cursor.fetchmany(max_rows + 1)
         except sqlite3.Error as exc:
-            if blocked_columns:
-                if any(t in _DENIED_SYSTEM_TABLES for t, _ in blocked_columns):
+            if auth_state.blocked_targets:
+                if any(t in _DENIED_SYSTEM_TABLES for t, _ in auth_state.blocked_targets):
                     raise SqlAccessDeniedError(SYSTEM_TABLE_DENIED_MESSAGE) from exc
                 raise SqlAccessDeniedError(ACCESS_DENIED_MESSAGE) from exc
+            if auth_state.blocked_actions:
+                raise SqlAccessDeniedError(f"Query failed: {exc}") from exc
             raise SqlToolError(f"Query failed: {exc}") from exc
         columns = [column[0] for column in cursor.description or ()]
     finally:

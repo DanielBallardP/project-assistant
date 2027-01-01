@@ -315,13 +315,18 @@ def test_sql_evidence_collects_success_denied_and_truncated_queries(tmp_path, mo
                 {"sql": "SELECT budget_eur FROM projekte"},
                 call_id="c2",
             ),
+            tool_call(
+                "query_database",
+                {"sql": "SELECT * FROM pragma_table_info('projekte')"},
+                call_id="c3",
+            ),
             AIMessage("Fertig."),
         ]
     )
 
     run(model, build={"role": "mitarbeiter", "collected_queries": evidence})
 
-    assert len(evidence) == 2
+    assert len(evidence) == 3
     assert evidence[0].columns == ["id", "name"]
     assert evidence[0].row_count == 25
     assert len(evidence[0].rows) == SQL_EVIDENCE_MAX_PREVIEW_ROWS
@@ -332,3 +337,7 @@ def test_sql_evidence_collects_success_denied_and_truncated_queries(tmp_path, mo
     assert evidence[1].denied is True
     assert evidence[1].error and evidence[1].error.startswith("Access denied:")
     assert evidence[1].rows == []
+
+    assert evidence[2].denied is True
+    assert evidence[2].error and "not authorized" in evidence[2].error
+    assert evidence[2].rows == []
