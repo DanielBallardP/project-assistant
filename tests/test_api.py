@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage
 
 from project_assistant import agent as agent_module
 from project_assistant.agent import get_chat_model
+from project_assistant.audit import AuditRecord, get_audit_logger
 from project_assistant.auth import (
     AuthenticationError,
     AuthorizationError,
@@ -854,3 +855,123 @@ def test_entra_mode_enforces_sql_column_rbac_and_ignores_spoofed_demo_role(
     assert seen_tool_outputs
     assert seen_tool_outputs[0].startswith("ERROR: Access denied:")
     assert "1850000" not in seen_tool_outputs[0]
+
+
+class FakeAuditLogger:
+    def __init__(self) -> None:
+        self.records: list[AuditRecord] = []
+
+    def record(self, event: AuditRecord) -> None:
+        self.records.append(event)
+
+
+def test_agent_stream_emits_db_evidence_and_audit_record(tmp_path, monkeypatch):
+    db = tmp_path / "project.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE projekte (id TEXT PRIMARY KEY, name TEXT, budget_eur REAL);"
+        "INSERT INTO projekte VALUES ('P-2041', 'Halle 3', 1850000.0);"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(agent_module, "DB_PATH", db)
+
+    audit = FakeAuditLogger()
+    model = FakeToolModel(
+        responses=[
+            tool_call(
+                "query_database",
+                {"sql": "SELECT id, name FROM projekte"},
+                call_id="c1",
+            ),
+            tool_call(
+                "query_database",
+                {"sql": "SELECT budget_eur FROM projekte"},
+                call_id="c2",
+            ),
+            AIMessage("Projekt P-2041 heißt Halle 3."),
+        ]
+    )
+    app = create_app()
+    app.dependency_overrides[get_chat_model] = lambda: model
+    app.dependency_overrides[get_audit_logger] = lambda: audit
+    install_fake_rag(app)
+
+    response = TestClient(app).post(
+        "/agent/stream",
+        json={"message": "Projektinfo"},
+        headers={"X-Demo-Role": "mitarbeiter"},
+    )
+    text = response.text
+
+    assert response.status_code == 200
+    assert "event: db_evidence" in text
+    assert text.index("event: citations") < text.index("event: db_evidence") < text.index("event: done")
+    assert '"P-2041"' in text
+    assert '"denied": true' in text
+    assert "1850000" not in text
+
+    assert len(audit.records) == 1
+    rec = audit.records[0]
+    assert rec.mode == "agent"
+    assert rec.role == "mitarbeiter"
+    assert rec.subject == "demo:mitarbeiter"
+    assert rec.status == "ok"
+    assert len(rec.sql_queries) == 2
+    assert rec.sql_queries[0].row_count == 1
+    assert rec.sql_queries[0].denied is False
+    assert rec.sql_queries[1].denied is True
+
+
+def test_chat_stream_emits_audit_record_for_ok_abstain_and_error(fake_llm):
+    audit = FakeAuditLogger()
+    app = create_app()
+    app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+        "Das steht in [DOC-1] und [FAKE-9]."
+    )
+    app.dependency_overrides[get_audit_logger] = lambda: audit
+    install_fake_rag(app)
+    client = TestClient(app)
+
+    res_ok = client.post(
+        "/chat/stream",
+        json={"message": "Hallo"},
+        headers={"X-Demo-Role": "projektleitung"},
+    )
+    assert res_ok.status_code == 200
+    assert len(audit.records) == 1
+    rec = audit.records[0]
+    assert rec.mode == "rag"
+    assert rec.role == "projektleitung"
+    assert rec.retrieved_doc_ids == ["DOC-1"]
+    assert rec.cited_doc_ids == ["DOC-1"]
+    assert rec.unknown_doc_ids == ["FAKE-9"]
+    assert rec.abstained is False
+    assert rec.status == "ok"
+
+    # Abstain on empty retrieval
+    install_fake_rag(app, store=EmptyVectorStore())
+    client.post("/chat/stream", json={"message": "Unbekannt"})
+    assert len(audit.records) == 2
+    assert audit.records[1].abstained is True
+    assert audit.records[1].status == "ok"
+
+
+def test_agent_stream_emits_audit_record_on_recursion_limit(monkeypatch):
+    monkeypatch.setattr(main_module, "AGENT_RECURSION_LIMIT", 4)
+    audit = FakeAuditLogger()
+    model = FakeToolModel(
+        responses=[
+            tool_call("search_documents", {"query": "x"}, call_id=f"c{i}")
+            for i in range(30)
+        ]
+    )
+    app = create_app()
+    app.dependency_overrides[get_chat_model] = lambda: model
+    app.dependency_overrides[get_audit_logger] = lambda: audit
+    install_fake_rag(app)
+
+    TestClient(app).post("/agent/stream", json={"message": "Loop"})
+
+    assert len(audit.records) == 1
+    assert audit.records[0].status == "recursion_limit"

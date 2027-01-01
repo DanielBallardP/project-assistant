@@ -18,6 +18,7 @@ class RunResult(BaseModel):
     retrieved: list[str] = []
     abstained: bool = False
     tools: list[str] = []
+    db_evidence: list[dict[str, Any]] = []
     error: str | None = None
     completed: bool = False
     seconds: float = 0.0
@@ -43,6 +44,8 @@ def collect_run(events: list[tuple[str, dict[str, Any]]]) -> RunResult:
             run.abstained = bool(data.get("abstained"))
         elif name == "tool" and data.get("status") == "start":
             run.tools.append(str(data.get("name", "")))
+        elif name == "db_evidence":
+            run.db_evidence = list(data.get("queries", []))
         elif name == "error":
             run.error = str(data.get("error") or data.get("detail") or "error")
         elif name == "done":

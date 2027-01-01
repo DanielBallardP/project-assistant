@@ -56,6 +56,7 @@ class Settings(BaseSettings):
         ""  # optional local mock_oidc.py token endpoint for UI switcher
     )
     rate_limit_per_minute: int = Field(default=0, ge=0)
+    audit_log_path: str = ""  # optional JSONL audit log file (structured logger always active)
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> "Settings":

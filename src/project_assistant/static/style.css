@@ -107,3 +107,73 @@ textarea { flex: 1; resize: none; padding: .5rem; font: inherit; }
   font-size: 0.75rem;
   white-space: nowrap;
 }
+
+.db-evidence {
+  margin-top: 0.65rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  padding-top: 0.45rem;
+  font-size: 0.8rem;
+  white-space: normal;
+}
+
+.db-evidence summary {
+  cursor: pointer;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.db-evidence-item {
+  margin-top: 0.5rem;
+}
+
+.db-evidence pre {
+  margin: 0.25rem 0 0.4rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.4rem;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  overflow-x: auto;
+  font-size: 0.75rem;
+}
+
+.db-evidence-meta {
+  font-size: 0.75rem;
+  opacity: 0.75;
+  margin-bottom: 0.25rem;
+}
+
+.db-evidence-status {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.2rem 0.45rem;
+  border-radius: 0.35rem;
+  display: inline-block;
+}
+
+.db-evidence-status.denied,
+.db-evidence-status.error {
+  border: 1px solid #dc2626;
+  color: #b91c1c;
+}
+
+.db-evidence-table-wrap {
+  overflow-x: auto;
+}
+
+.db-evidence-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.75rem;
+}
+
+.db-evidence-table th,
+.db-evidence-table td {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  padding: 0.2rem 0.45rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.db-evidence-table th {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-weight: 600;
+}

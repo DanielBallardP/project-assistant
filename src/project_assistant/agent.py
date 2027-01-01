@@ -16,7 +16,13 @@ from project_assistant.llm import EmbeddingClient, get_embedding_client
 from project_assistant.rag.answering import ABSTAIN_ANSWER, build_context
 from project_assistant.rag.retrieval import retrieve
 from project_assistant.rag.store import Hit, SearchMode, VectorStore
-from project_assistant.sql_tool import QueryResult, SqlToolError, run_query
+from project_assistant.sql_tool import (
+    QueryResult,
+    SqlAccessDeniedError,
+    SqlEvidence,
+    SqlToolError,
+    run_query,
+)
 
 DB_PATH = Path(__file__).resolve().parents[2] / "data" / "project.db"
 
@@ -80,14 +86,16 @@ def make_tools(
     store_factory: Callable[[], VectorStore] | None = None,
     db_path: Path | None = None,
     collected_hits: list[Hit] | None = None,
+    collected_queries: list[SqlEvidence] | None = None,
     search_mode: SearchMode | None = None,
 ) -> list:
     """Create the two tools for ONE request.
 
     The role is fixed here, on the server, for BOTH document retrieval and SQL
     queries: the model can never pass or escalate a role. collected_hits
-    receives every chunk the document search returns, so the endpoint can show
-    sources and citations afterwards.
+    receives every chunk the document search returns, and collected_queries
+    receives structured SQL execution evidence, so the endpoint can stream full
+    provenance and write an audit record afterwards.
     """
     embedding_client = embeddings or get_embedding_client()
     make_store = store_factory or _default_store_factory()
@@ -126,8 +134,20 @@ def make_tools(
             result = await asyncio.to_thread(
                 run_query, sql, db_path=database, role=role
             )
+        except SqlAccessDeniedError as exc:
+            if collected_queries is not None:
+                collected_queries.append(
+                    SqlEvidence(sql=sql, denied=True, error=str(exc))
+                )
+            return f"ERROR: {exc}"
         except SqlToolError as exc:
+            if collected_queries is not None:
+                collected_queries.append(
+                    SqlEvidence(sql=sql, denied=False, error=str(exc))
+                )
             return f"ERROR: {exc}"  # the model can read this and correct itself
+        if collected_queries is not None:
+            collected_queries.append(SqlEvidence.from_result(sql, result))
         return format_result(result)
 
     return [search_documents, query_database]
@@ -162,6 +182,7 @@ def build_agent(
     store_factory: Callable[[], VectorStore] | None = None,
     db_path: Path | None = None,
     collected_hits: list[Hit] | None = None,
+    collected_queries: list[SqlEvidence] | None = None,
     search_mode: SearchMode | None = None,
 ):
     """Build the graph for one request: agent -> (tools -> agent)* -> end."""
@@ -171,6 +192,7 @@ def build_agent(
         store_factory=store_factory,
         db_path=db_path,
         collected_hits=collected_hits,
+        collected_queries=collected_queries,
         search_mode=search_mode,
     )
     chat_model = llm if llm is not None else get_chat_model()

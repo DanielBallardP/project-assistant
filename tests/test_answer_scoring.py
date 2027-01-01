@@ -33,6 +33,10 @@ def test_collect_run_builds_result_from_events():
         ("message", {"token": "Antwort "}),
         ("message", {"token": "[A]"}),
         ("citations", {"cited": ["A"], "abstained": False}),
+        (
+            "db_evidence",
+            {"queries": [{"sql": "SELECT 1", "columns": ["1"], "rows": [[1]]}]},
+        ),
         ("done", {}),
     ]
 
@@ -42,6 +46,8 @@ def test_collect_run_builds_result_from_events():
     assert run.tools == ["search_documents"]
     assert run.retrieved == ["A", "B"]
     assert run.cited == ["A"]
+    assert len(run.db_evidence) == 1
+    assert run.db_evidence[0]["sql"] == "SELECT 1"
     assert run.completed and run.error is None
 
 
