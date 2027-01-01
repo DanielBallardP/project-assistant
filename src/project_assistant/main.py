@@ -444,6 +444,7 @@ def create_app() -> FastAPI:
                     collected_hits=collected_hits,
                     collected_queries=collected_queries,
                     search_mode=settings.search_mode,
+                    reference_date=settings.effective_reference_date,
                 )
                 async for update in agent.astream(
                     {"messages": [("user", request.message)]},

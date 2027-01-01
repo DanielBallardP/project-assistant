@@ -1,0 +1,8 @@
+# Versioned domain scope and schema notes loaded dynamically into the agent prompt.
+scope_notes:
+  - "Es gibt keine Daten zu Umsatz, Gewinn, Rechnungen oder Mitarbeiterzahlen."
+  - "Ein Projektbudget ist kein Umsatz."
+
+# Per-column hints (emitted only when the column is visible to the caller's role).
+column_notes:
+  projekte.budget_eur: "geplantes Projektbudget, kein Umsatz"
