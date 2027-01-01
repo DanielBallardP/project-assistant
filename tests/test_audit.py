@@ -6,6 +6,7 @@ from project_assistant.audit import (
     AuditRecord,
     AuditSqlQuery,
     StructuredAuditLogger,
+    audit_event_logger,
 )
 
 
@@ -70,3 +71,11 @@ def test_structured_audit_logger_without_file_only_emits_log(caplog):
     parsed = json.loads(caplog.records[0].message)
     assert parsed["mode"] == "rag"
     assert parsed["sql_queries"] == []
+
+
+def test_audit_event_logger_is_enabled_at_info_with_json_stdout_handler():
+    assert audit_event_logger.isEnabledFor(logging.INFO)
+    assert len(audit_event_logger.handlers) >= 1
+    formatter = audit_event_logger.handlers[0].formatter
+    assert formatter is not None
+    assert formatter._fmt == "%(message)s"

@@ -1,6 +1,7 @@
 """Structured per-request audit logging for RAG and agent requests."""
 
 import logging
+import sys
 import threading
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -15,6 +16,18 @@ from project_assistant.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 audit_event_logger = logging.getLogger("project_assistant.audit")
+
+
+def _configure_audit_event_logger() -> None:
+    """Ensure structured JSON audit lines always emit at INFO to stdout (e.g. Cloud Run)."""
+    audit_event_logger.setLevel(logging.INFO)
+    if not audit_event_logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        audit_event_logger.addHandler(handler)
+
+
+_configure_audit_event_logger()
 
 
 class AuditSqlQuery(BaseModel):
