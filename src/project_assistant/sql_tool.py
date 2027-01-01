@@ -1,9 +1,12 @@
 import sqlite3
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
+
+from project_assistant.auth import Role
 
 _ALLOWED_ACTIONS = {
     sqlite3.SQLITE_SELECT,
@@ -12,9 +15,41 @@ _ALLOWED_ACTIONS = {
     sqlite3.SQLITE_RECURSIVE,
 }
 
+# Mirrors ROLE_CLEARANCE in rag/retrieval.py: financial columns are restricted
+# to projektleitung at the SQLite authorizer boundary (never via prompt prose).
+ROLE_DENIED_COLUMNS: dict[Role, frozenset[tuple[str, str]]] = {
+    "mitarbeiter": frozenset(
+        {
+            ("projekte", "budget_eur"),
+            ("material", "kosten_eur"),
+        }
+    ),
+    "projektleitung": frozenset(),
+}
+
+_DENIED_SYSTEM_TABLES = frozenset(
+    {
+        "sqlite_master",
+        "sqlite_schema",
+        "sqlite_temp_master",
+        "sqlite_temp_schema",
+    }
+)
+
+ACCESS_DENIED_MESSAGE = (
+    "Access denied: your role cannot access requested financial columns."
+)
+SYSTEM_TABLE_DENIED_MESSAGE = (
+    "Access denied: reading SQLite system tables is not permitted."
+)
+
 
 class SqlToolError(Exception):
     """A query was rejected or failed. The message is safe to show to the LLM."""
+
+
+class SqlAccessDeniedError(SqlToolError):
+    """A query attempted to read a column restricted for the caller's role."""
 
 
 class QueryResult(BaseModel):
@@ -23,28 +58,77 @@ class QueryResult(BaseModel):
     truncated: bool
 
 
+def make_authorizer(
+    role: Role,
+) -> tuple[Callable[[int, str | None, str | None, str | None, str | None], int], list[tuple[str, str]]]:
+    """Build a per-request SQLite authorizer enforcing action and column RBAC."""
+    if role not in ROLE_DENIED_COLUMNS:
+        raise ValueError(f"Unknown role: {role}")
+
+    denied_for_role = ROLE_DENIED_COLUMNS[role]
+    blocked_targets: list[tuple[str, str]] = []
+
+    def _authorize(
+        action: int,
+        arg1: str | None,
+        arg2: str | None,
+        db_name: str | None,
+        source: str | None,
+    ) -> int:
+        if action not in _ALLOWED_ACTIONS:
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_READ:
+            table = (arg1 or "").lower()
+            column = (arg2 or "").lower()
+            if table in _DENIED_SYSTEM_TABLES:
+                blocked_targets.append((table, column))
+                return sqlite3.SQLITE_DENY
+            if (table, column) in denied_for_role:
+                blocked_targets.append((table, column))
+                return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    return _authorize, blocked_targets
+
+
 def authorizer(action, arg1, arg2, db_name, source) -> int:
-    return sqlite3.SQLITE_OK if action in _ALLOWED_ACTIONS else sqlite3.SQLITE_DENY
+    """Default least-privilege authorizer (equivalent to mitarbeiter role)."""
+    callback, _ = make_authorizer("mitarbeiter")
+    return callback(action, arg1, arg2, db_name, source)
 
 
 def run_query(
-    sql: str, *, db_path: Path, max_rows: int = 50, timeout_s: float = 2.0
+    sql: str,
+    *,
+    db_path: Path,
+    role: Role = "mitarbeiter",
+    max_rows: int = 50,
+    timeout_s: float = 2.0,
 ) -> QueryResult:
+    if role not in ROLE_DENIED_COLUMNS:
+        raise ValueError(f"Unknown role: {role}")
+
     statement = sql.strip().rstrip(";").strip()
     if not statement.lower().startswith(("select", "with")):
         raise SqlToolError("Only SELECT queries are allowed.")
 
+    auth_callback, blocked_columns = make_authorizer(role)
+
     conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
-        conn.set_authorizer(authorizer)
+        conn.set_authorizer(auth_callback)
         deadline = time.monotonic() + timeout_s
         conn.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
         try:
             cursor = conn.execute(statement)
             fetched = cursor.fetchmany(max_rows + 1)
         except sqlite3.Error as exc:
+            if blocked_columns:
+                if any(t in _DENIED_SYSTEM_TABLES for t, _ in blocked_columns):
+                    raise SqlAccessDeniedError(SYSTEM_TABLE_DENIED_MESSAGE) from exc
+                raise SqlAccessDeniedError(ACCESS_DENIED_MESSAGE) from exc
             raise SqlToolError(f"Query failed: {exc}") from exc
-        columns = [column[0] for column in cursor.description]
+        columns = [column[0] for column in cursor.description or ()]
     finally:
         conn.close()
 

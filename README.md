@@ -161,7 +161,7 @@ To run against Google Gemini (e.g. on Google Cloud Run in `europe-west1` with `m
 | Per-IP sliding-window rate limiting | `rate_limit.py` on `/chat`, `/chat/stream`, `/agent/stream` (`PA_RATE_LIMIT_PER_MINUTE`) | runaway clients or bots exhausting cloud LLM API quotas (`429` + `Retry-After`, proxy-aware `X-Forwarded-For`) |
 | Role clearance and current-revision filter | inside the vector query | confidential documents entering the context; the prompt is never used for access control |
 | Role bound by the server | agent tools are built per request | the model choosing its own role |
-| SELECT-only SQL | `sql_tool.py`: statement check, read-only connection, authorizer allow-list, one statement, row limit, timeout | writes, `ATTACH`/`PRAGMA`, runaway queries |
+| SELECT-only SQL & column RBAC | `sql_tool.py`: statement check, read-only connection, per-role authorizer allow-list + column deny-list (`budget_eur`, `kosten_eur` for `mitarbeiter`; blocks `sqlite_master`), one statement, row limit, timeout | writes, `ATTACH`/`PRAGMA`, schema scraping, unauthorized financial column reads, runaway queries |
 | Context is data | system prompt and a structural test | instructions hidden in documents (model behaviour is not covered by the evaluation yet) |
 | Generic client errors | both streaming endpoints | leaking internal error details |
 

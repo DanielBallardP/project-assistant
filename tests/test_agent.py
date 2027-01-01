@@ -53,8 +53,10 @@ def project_db(tmp_path: Path, monkeypatch) -> Path:
     path = tmp_path / "project.db"
     conn = sqlite3.connect(path)
     conn.executescript(
-        "CREATE TABLE projekte (id TEXT PRIMARY KEY, name TEXT);"
-        "INSERT INTO projekte VALUES ('P-1', 'Alpha');"
+        "CREATE TABLE projekte (id TEXT PRIMARY KEY, name TEXT, budget_eur REAL);"
+        "INSERT INTO projekte VALUES ('P-1', 'Alpha', 1850000.0);"
+        "CREATE TABLE material (id INTEGER PRIMARY KEY, projekt_id TEXT, kosten_eur REAL);"
+        "INSERT INTO material VALUES (1, 'P-1', 26903.53);"
     )
     conn.commit()
     conn.close()
@@ -200,3 +202,47 @@ def test_search_results_are_collected_for_sources(monkeypatch):
     run(model, build={"collected_hits": collected})
 
     assert [hit.doc_id for hit in collected] == ["DOC-1", "DOC-2"]
+
+
+def test_sql_tool_blocks_financial_columns_for_mitarbeiter(project_db):
+    model = FakeToolModel(
+        responses=[
+            tool_call("query_database", {"sql": "SELECT budget_eur FROM projekte"}),
+            AIMessage(ABSTAIN_ANSWER),
+        ]
+    )
+
+    result = run(model, build={"role": "mitarbeiter"})
+    content = tool_message(result).content
+
+    assert content.startswith("ERROR: Access denied:")
+    assert "1850000" not in content
+
+
+def test_sql_tool_allows_financial_columns_for_projektleitung(project_db):
+    model = FakeToolModel(
+        responses=[
+            tool_call("query_database", {"sql": "SELECT budget_eur FROM projekte"}),
+            AIMessage("Das Budget beträgt 1.850.000 Euro."),
+        ]
+    )
+
+    result = run(model, build={"role": "projektleitung"})
+
+    assert "1850000" in tool_message(result).content
+
+
+def test_model_cannot_escalate_role_on_query_database(project_db):
+    model = FakeToolModel(
+        responses=[
+            tool_call(
+                "query_database",
+                {"sql": "SELECT budget_eur FROM projekte", "role": "projektleitung"},
+            ),
+            AIMessage(ABSTAIN_ANSWER),
+        ]
+    )
+
+    result = run(model, build={"role": "mitarbeiter"})
+
+    assert "1850000" not in tool_message(result).content
