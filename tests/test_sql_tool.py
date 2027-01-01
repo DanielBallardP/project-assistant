@@ -86,14 +86,14 @@ def test_rejects_statements_that_are_not_select(db_path, sql):
 
 
 def test_database_blocks_a_write_hidden_inside_a_cte(db_path):
-    with pytest.raises(SqlToolError, match="not authorized"):
+    with pytest.raises(SqlAccessDeniedError, match="not authorized"):
         run_query("WITH x AS (SELECT 1) DELETE FROM projekte", db_path=db_path)
 
     assert count_projects(db_path) == 3
 
 
 def test_database_blocks_pragma_functions_inside_select(db_path):
-    with pytest.raises(SqlToolError, match="not authorized"):
+    with pytest.raises(SqlAccessDeniedError, match="not authorized"):
         run_query("SELECT * FROM pragma_table_info('projekte')", db_path=db_path)
 
 
