@@ -38,7 +38,9 @@ def expected_sql_numbers(questions: list[Question]) -> dict[str, list[float]]:
     for q in questions:
         if q.expected_sql:
             try:
-                result = run_query(q.expected_sql, db_path=DB_PATH)
+                result = run_query(
+                    q.expected_sql, db_path=DB_PATH, role="projektleitung"
+                )
             except SqlToolError as exc:
                 raise SystemExit(f"{q.id}: expected_sql failed: {exc}") from exc
             numbers[q.id] = numeric_cells(result.rows)

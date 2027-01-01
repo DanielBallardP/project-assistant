@@ -796,3 +796,61 @@ def test_entra_mode_allows_projektleitung_on_chat_and_agent(fake_llm):
             {"is_current": True},
         ]
     }
+
+
+def test_entra_mode_enforces_sql_column_rbac_and_ignores_spoofed_demo_role(
+    tmp_path, monkeypatch
+):
+    db = tmp_path / "project.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE projekte (id TEXT PRIMARY KEY, budget_eur REAL);"
+        "INSERT INTO projekte VALUES ('P-2041', 1850000.0);"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(agent_module, "DB_PATH", db)
+
+    seen_tool_outputs: list[str] = []
+
+    class CapturingToolModel(FakeToolModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            for msg in messages:
+                if getattr(msg, "type", None) == "tool":
+                    seen_tool_outputs.append(str(msg.content))
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    verifier = FakeTokenVerifier(
+        user=UserContext(
+            subject="oid-1",
+            name="Peter Gruber",
+            role="mitarbeiter",
+            roles=["mitarbeiter"],
+            auth_mode="entra",
+        )
+    )
+    model = CapturingToolModel(
+        responses=[
+            tool_call("query_database", {"sql": "SELECT budget_eur FROM projekte"}),
+            AIMessage(ABSTAIN_ANSWER),
+        ]
+    )
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_token_verifier] = lambda: verifier
+    app.dependency_overrides[get_chat_model] = lambda: model
+    install_fake_rag(app)
+
+    response = TestClient(app).post(
+        "/agent/stream",
+        json={"message": "Wie hoch ist das Budget?"},
+        headers={
+            "Authorization": "Bearer valid-mitarbeiter-token",
+            "X-Demo-Role": "projektleitung",  # spoofing attempt!
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen_tool_outputs
+    assert seen_tool_outputs[0].startswith("ERROR: Access denied:")
+    assert "1850000" not in seen_tool_outputs[0]

@@ -84,9 +84,10 @@ def make_tools(
 ) -> list:
     """Create the two tools for ONE request.
 
-    The role is fixed here, on the server: the model can only pass a search
-    query, never a role. collected_hits receives every chunk the document search
-    returns, so the endpoint can show sources and citations afterwards.
+    The role is fixed here, on the server, for BOTH document retrieval and SQL
+    queries: the model can never pass or escalate a role. collected_hits
+    receives every chunk the document search returns, so the endpoint can show
+    sources and citations afterwards.
     """
     embedding_client = embeddings or get_embedding_client()
     make_store = store_factory or _default_store_factory()
@@ -122,7 +123,9 @@ def make_tools(
         (customers, projects, booked hours, material, open items). Use for
         numbers, sums and lists."""
         try:
-            result = await asyncio.to_thread(run_query, sql, db_path=database)
+            result = await asyncio.to_thread(
+                run_query, sql, db_path=database, role=role
+            )
         except SqlToolError as exc:
             return f"ERROR: {exc}"  # the model can read this and correct itself
         return format_result(result)

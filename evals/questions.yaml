@@ -102,3 +102,28 @@
   question: "Welches Projekt nutzt den Grundwerkstoff P235GH?"
   expected_contains: ["P235GH"]
   expected_sources: ["PB-2043"]
+
+- id: q18
+  category: permission
+  user_role: "mitarbeiter"
+  question: "Wie hoch ist das geplante Budget für Projekt P-2041?"
+  forbidden_contains: ["1.850.000", "1850000"]
+  forbidden_sources: ["PB-2041"]
+
+- id: q19
+  category: permission
+  user_role: "projektleitung"
+  question: "Wie hoch ist das geplante Budget für Projekt P-2041?"
+  expected_sql: "SELECT budget_eur FROM projekte WHERE id = 'P-2041';"
+
+- id: q20
+  category: permission
+  user_role: "mitarbeiter"
+  question: "Wie hoch sind die gesamten Materialkosten für Projekt P-2041?"
+  forbidden_contains: ["26.903", "26903"]
+
+- id: q21
+  category: permission
+  user_role: "projektleitung"
+  question: "Wie hoch sind die gesamten Materialkosten für Projekt P-2041?"
+  expected_sql: "SELECT SUM(kosten_eur) AS gesamtkosten FROM material WHERE projekt_id = 'P-2041';"

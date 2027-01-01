@@ -31,3 +31,16 @@ def test_unknown_key_and_unknown_category_are_rejected():
         Question(id="t", category="doc", question="?", forbiden_sources=["x"])
     with pytest.raises(ValidationError):
         Question(id="t", category="docg", question="?")
+
+
+def test_real_questions_include_sql_permission_cases():
+    questions = {q.id: q for q in load_questions()}
+
+    assert questions["q18"].category == "permission"
+    assert questions["q18"].user_role == "mitarbeiter"
+    assert questions["q19"].category == "permission"
+    assert questions["q19"].user_role == "projektleitung"
+    assert questions["q20"].category == "permission"
+    assert questions["q20"].user_role == "mitarbeiter"
+    assert questions["q21"].category == "permission"
+    assert questions["q21"].user_role == "projektleitung"

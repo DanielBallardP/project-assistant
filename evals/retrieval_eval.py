@@ -17,6 +17,7 @@ from project_assistant.rag.store import SearchMode, build_vector_store
 
 QUESTIONS_FILE = Path(__file__).resolve().parent / "questions.yaml"
 RETRIEVAL_CATEGORIES = {"doc", "combined", "outdated_revision", "permission"}
+SOURCE_REQUIRED_CATEGORIES = {"doc", "combined", "outdated_revision"}
 
 
 class Question(BaseModel):
@@ -57,11 +58,22 @@ def load_questions(path: Path = QUESTIONS_FILE) -> list[Question]:
             raise ValueError(
                 f"questions.yaml entry {index} ({item.get('id', '?')}): {exc}"
             ) from exc
-        if question.category in RETRIEVAL_CATEGORIES and not (
+        if question.category in SOURCE_REQUIRED_CATEGORIES and not (
             question.expected_sources or question.forbidden_sources
         ):
             raise ValueError(
                 f"{question.id}: a retrieval question needs a source assertion"
+            )
+        if question.category == "permission" and not (
+            question.expected_sources
+            or question.forbidden_sources
+            or question.expected_sql
+            or question.expected_contains
+            or question.forbidden_contains
+            or question.expected_behavior
+        ):
+            raise ValueError(
+                f"{question.id}: a permission question needs at least one assertion"
             )
         questions.append(question)
     ids = [q.id for q in questions]
@@ -124,7 +136,9 @@ async def run(
     questions = [
         q
         for q in load_questions()
-        if q.category in RETRIEVAL_CATEGORIES and (only is None or q.id == only)
+        if q.category in RETRIEVAL_CATEGORIES
+        and (q.expected_sources or q.forbidden_sources)
+        and (only is None or q.id == only)
     ]
     results: list[Result] = []
     for q in questions:
