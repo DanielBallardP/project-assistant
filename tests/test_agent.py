@@ -1,5 +1,7 @@
 import asyncio
+import inspect
 import sqlite3
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -8,9 +10,10 @@ from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 
 from project_assistant import agent as agent_module
-from project_assistant.agent import build_agent
+from project_assistant.agent import build_agent, build_system_prompt
 from project_assistant.rag.answering import ABSTAIN_ANSWER
 from project_assistant.rag.store import Hit
+from project_assistant.sql_tool import SQL_EVIDENCE_MAX_PREVIEW_ROWS, SqlEvidence
 
 
 class FakeToolModel(FakeMessagesListChatModel):
@@ -137,8 +140,45 @@ def test_endless_tool_loop_stops_at_the_recursion_limit(project_db):
         run(model, recursion_limit=6)
 
 
-def test_system_prompt_contains_the_shared_abstain_sentence():
-    assert ABSTAIN_ANSWER in agent_module.SYSTEM
+def test_system_prompt_contains_the_shared_abstain_sentence(project_db):
+    prompt = build_system_prompt(
+        "mitarbeiter", db_path=project_db, reference_date=date(2026, 11, 20)
+    )
+    assert ABSTAIN_ANSWER in prompt
+    assert "20.11.2026" in prompt
+    assert "Umsatz" in prompt
+
+
+def test_system_prompt_hides_restricted_columns_for_mitarbeiter_only(project_db):
+    mitarbeiter_prompt = build_system_prompt(
+        "mitarbeiter", db_path=project_db, reference_date=date(2026, 11, 20)
+    )
+    projektleitung_prompt = build_system_prompt(
+        "projektleitung", db_path=project_db, reference_date=date(2026, 11, 20)
+    )
+
+    assert "projekte(id, name)" in mitarbeiter_prompt
+    assert "budget_eur" not in mitarbeiter_prompt
+    assert "kosten_eur" not in mitarbeiter_prompt
+
+    assert "projekte(id, name, budget_eur)" in projektleitung_prompt
+    assert "budget_eur = geplantes Projektbudget, kein Umsatz" in projektleitung_prompt
+    assert "kosten_eur" in projektleitung_prompt
+
+
+def test_system_prompt_uses_dynamic_reference_date_and_no_hardcoded_schema():
+    source = inspect.getsource(agent_module)
+    assert "20.11.2026" not in source
+    assert "budget_eur" not in source
+    assert "kosten_eur" not in source
+
+    prompt_today = build_system_prompt("mitarbeiter")
+    assert date.today().strftime("%d.%m.%Y") in prompt_today
+
+    prompt_custom = build_system_prompt(
+        "mitarbeiter", reference_date=date(2027, 3, 15)
+    )
+    assert "15.03.2027" in prompt_custom
 
 
 def test_search_tool_uses_the_role_given_by_the_server(monkeypatch):
@@ -246,3 +286,49 @@ def test_model_cannot_escalate_role_on_query_database(project_db):
     result = run(model, build={"role": "mitarbeiter"})
 
     assert "1850000" not in tool_message(result).content
+
+
+def test_sql_evidence_collects_success_denied_and_truncated_queries(tmp_path, monkeypatch):
+    path = tmp_path / "many.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE projekte (id TEXT PRIMARY KEY, name TEXT, budget_eur REAL);"
+    )
+    conn.executemany(
+        "INSERT INTO projekte VALUES (?, ?, ?)",
+        [(f"P-{i:02d}", f"Projekt {i}", 1000.0 * i) for i in range(25)],
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(agent_module, "DB_PATH", path)
+
+    evidence: list[SqlEvidence] = []
+    model = FakeToolModel(
+        responses=[
+            tool_call(
+                "query_database",
+                {"sql": "SELECT id, name FROM projekte ORDER BY id"},
+                call_id="c1",
+            ),
+            tool_call(
+                "query_database",
+                {"sql": "SELECT budget_eur FROM projekte"},
+                call_id="c2",
+            ),
+            AIMessage("Fertig."),
+        ]
+    )
+
+    run(model, build={"role": "mitarbeiter", "collected_queries": evidence})
+
+    assert len(evidence) == 2
+    assert evidence[0].columns == ["id", "name"]
+    assert evidence[0].row_count == 25
+    assert len(evidence[0].rows) == SQL_EVIDENCE_MAX_PREVIEW_ROWS
+    assert evidence[0].truncated is True
+    assert evidence[0].denied is False
+    assert evidence[0].error is None
+
+    assert evidence[1].denied is True
+    assert evidence[1].error and evidence[1].error.startswith("Access denied:")
+    assert evidence[1].rows == []

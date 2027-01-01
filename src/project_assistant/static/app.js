@@ -202,6 +202,82 @@ function applyCitations(answer, sourcesElement, sourceChips, { cited = [], absta
   answer.append(sourcesElement);
 }
 
+function renderDbEvidence(answer, queries) {
+  if (!Array.isArray(queries) || !queries.length) return;
+
+  const details = document.createElement("details");
+  details.className = "db-evidence";
+
+  const summary = document.createElement("summary");
+  summary.textContent =
+    queries.length === 1
+      ? "Datenbankabfrage (Nachweis)"
+      : `Datenbankabfragen (${queries.length} Nachweise)`;
+  details.append(summary);
+
+  for (const item of queries) {
+    const block = document.createElement("div");
+    block.className = "db-evidence-item";
+
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    code.textContent = typeof item.sql === "string" ? item.sql : "";
+    pre.append(code);
+    block.append(pre);
+
+    if (item.denied || item.error) {
+      const badge = document.createElement("div");
+      badge.className = item.denied
+        ? "db-evidence-status denied"
+        : "db-evidence-status error";
+      const prefix = item.denied ? "Zugriff verweigert" : "Fehler";
+      badge.textContent = item.error ? `${prefix}: ${item.error}` : prefix;
+      block.append(badge);
+    } else if (Array.isArray(item.columns) && item.columns.length) {
+      const meta = document.createElement("div");
+      meta.className = "db-evidence-meta";
+      const count = typeof item.row_count === "number" ? item.row_count : 0;
+      const suffix = item.truncated ? " (Vorschau gekürzt)" : "";
+      meta.textContent = `${count} ${count === 1 ? "Zeile" : "Zeilen"}${suffix}`;
+      block.append(meta);
+
+      const tableWrap = document.createElement("div");
+      tableWrap.className = "db-evidence-table-wrap";
+      const table = document.createElement("table");
+      table.className = "db-evidence-table";
+
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      for (const col of item.columns) {
+        const th = document.createElement("th");
+        th.textContent = String(col);
+        headRow.append(th);
+      }
+      thead.append(headRow);
+      table.append(thead);
+
+      const tbody = document.createElement("tbody");
+      const rows = Array.isArray(item.rows) ? item.rows : [];
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        for (const cell of row) {
+          const td = document.createElement("td");
+          td.textContent = cell === null || cell === undefined ? "NULL" : String(cell);
+          tr.append(td);
+        }
+        tbody.append(tr);
+      }
+      table.append(tbody);
+      tableWrap.append(table);
+      block.append(tableWrap);
+    }
+
+    details.append(block);
+  }
+
+  answer.append(details);
+}
+
 function parseFrame(frame) {
   let event = "message";
   const dataLines = [];
@@ -331,6 +407,11 @@ form.addEventListener("submit", async (e) => {
       }
       if (event === "citations") {
         applyCitations(answer, sourcesElement, sourceChips, data);
+        log.scrollTop = log.scrollHeight;
+        continue;
+      }
+      if (event === "db_evidence") {
+        renderDbEvidence(answer, data.queries);
         log.scrollTop = log.scrollHeight;
         continue;
       }

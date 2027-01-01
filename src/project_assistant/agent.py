@@ -1,26 +1,42 @@
 import asyncio
 import inspect
 from collections.abc import Callable
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
+import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from pydantic import BaseModel, Field
 
+from project_assistant.auth import Role
 from project_assistant.config import get_settings
-from project_assistant.llm import EmbeddingClient, get_embedding_client
+from project_assistant.llm import (
+    EmbeddingClient,
+    get_chat_model,
+    get_embedding_client,
+)
 from project_assistant.rag.answering import ABSTAIN_ANSWER, build_context
 from project_assistant.rag.retrieval import retrieve
 from project_assistant.rag.store import Hit, SearchMode, VectorStore
-from project_assistant.sql_tool import QueryResult, SqlToolError, run_query
+from project_assistant.sql_tool import (
+    QueryResult,
+    SqlAccessDeniedError,
+    SqlEvidence,
+    SqlToolError,
+    introspect_schema,
+    run_query,
+)
 
-DB_PATH = Path(__file__).resolve().parents[2] / "data" / "project.db"
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+DB_PATH = DATA_DIR / "project.db"
+DOMAIN_CONTEXT_PATH = DATA_DIR / "domain_context.yaml"
 
-SYSTEM = (
+_SYSTEM_INSTRUCTIONS = (
     "Du bist der Projektassistent eines Anlagenbau-Unternehmens. "
     "Antworte auf Deutsch und kurz, in Klartext ohne Markdown "
     "(keine Tabellen, keine Sternchen, keine Überschriften). "
@@ -33,26 +49,76 @@ SYSTEM = (
     "erneut (zum Beispiel nach der zuständigen Person oder dem Termin), "
     "bevor du antwortest. "
     "Nenne bei Dokumentwissen die Dokument-ID in eckigen Klammern, "
-    "zum Beispiel [PP-2041-A]. Stichtag für Datumsfragen ist der 20.11.2026. "
+    "zum Beispiel [PP-2041-A]. "
     "Beantworte nur, was Werkzeugergebnisse ausdrücklich belegen. "
-    "Es gibt keine Daten zu Umsatz, Gewinn, Rechnungen oder Mitarbeiterzahlen. "
-    "Ein Projektbudget ist kein Umsatz. "
     "Wenn die Ergebnisse keinen Teil der Frage beantworten, antworte exakt: "
     f'"{ABSTAIN_ANSWER}" '
     "Beantworten sie nur einen Teil der Frage, beantworte den belegten Teil "
     "und nenne, was fehlt. "
     "Wenn du Stunden und Material kombinierst, aggregiere jede Tabelle "
     "getrennt (Unterabfragen) und verbinde nie beide Tabellen direkt per JOIN, "
-    "sonst werden die Summen vervielfacht.\n\n"
-    "Datenbank (SQLite, Datumsangaben sind Text im Format YYYY-MM-DD):\n"
-    "kunden(id, name, ort)\n"
-    "projekte(id, name, kunde_id, status, projektleiter, start_datum, "
-    "ende_geplant, budget_eur)  -- budget_eur = geplantes Projektbudget, kein Umsatz\n"
-    "stunden(id, projekt_id, mitarbeiter, datum, stunden, taetigkeit)\n"
-    "material(id, projekt_id, bezeichnung, menge, einheit, kosten_eur, lieferant)\n"
-    "offene_punkte(id, projekt_id, beschreibung, prioritaet, status, "
-    "faellig_am, verantwortlich)"
+    "sonst werden die Summen vervielfacht."
 )
+
+
+class DomainContext(BaseModel):
+    scope_notes: list[str] = Field(default_factory=list)
+    column_notes: dict[str, str] = Field(default_factory=dict)
+
+
+@lru_cache(maxsize=8)
+def _load_domain_context_cached(resolved_path: str, mtime_ns: int) -> DomainContext:
+    raw = yaml.safe_load(Path(resolved_path).read_text(encoding="utf-8")) or {}
+    return DomainContext.model_validate(raw)
+
+
+def load_domain_context(path: Path | None = None) -> DomainContext:
+    if path is None:
+        configured = get_settings().domain_context_path
+        path = Path(configured) if configured else DOMAIN_CONTEXT_PATH
+    if not path.exists():
+        return DomainContext()
+    resolved = path.resolve()
+    return _load_domain_context_cached(str(resolved), resolved.stat().st_mtime_ns)
+
+
+def build_system_prompt(
+    role: Role = "mitarbeiter",
+    *,
+    db_path: Path | None = None,
+    reference_date: date | None = None,
+    domain_context_path: Path | None = None,
+) -> str:
+    """Assemble the agent system prompt dynamically from live config, DB schema, and domain metadata."""
+    ref_date = reference_date or get_settings().effective_reference_date
+    context = load_domain_context(domain_context_path)
+    schema = introspect_schema(db_path or DB_PATH, role)
+
+    parts = [
+        _SYSTEM_INSTRUCTIONS,
+        f"Stichtag für Datumsfragen ist der {ref_date.strftime('%d.%m.%Y')}.",
+    ]
+    if context.scope_notes:
+        parts.append(" ".join(context.scope_notes))
+
+    prompt = " ".join(parts)
+    if schema:
+        schema_lines = [
+            "Datenbank (SQLite, Datumsangaben sind Text im Format YYYY-MM-DD):"
+        ]
+        for table, columns in schema:
+            notes = [
+                f"{col} = {context.column_notes[f'{table}.{col}']}"
+                for col in columns
+                if f"{table}.{col}" in context.column_notes
+            ]
+            line = f"{table}({', '.join(columns)})"
+            if notes:
+                line = f"{line}  -- {'; '.join(notes)}"
+            schema_lines.append(line)
+        prompt = f"{prompt}\n\n" + "\n".join(schema_lines)
+
+    return prompt
 
 
 def format_result(result: QueryResult) -> str:
@@ -80,14 +146,16 @@ def make_tools(
     store_factory: Callable[[], VectorStore] | None = None,
     db_path: Path | None = None,
     collected_hits: list[Hit] | None = None,
+    collected_queries: list[SqlEvidence] | None = None,
     search_mode: SearchMode | None = None,
 ) -> list:
     """Create the two tools for ONE request.
 
     The role is fixed here, on the server, for BOTH document retrieval and SQL
     queries: the model can never pass or escalate a role. collected_hits
-    receives every chunk the document search returns, so the endpoint can show
-    sources and citations afterwards.
+    receives every chunk the document search returns, and collected_queries
+    receives structured SQL execution evidence, so the endpoint can stream full
+    provenance and write an audit record afterwards.
     """
     embedding_client = embeddings or get_embedding_client()
     make_store = store_factory or _default_store_factory()
@@ -126,51 +194,50 @@ def make_tools(
             result = await asyncio.to_thread(
                 run_query, sql, db_path=database, role=role
             )
+        except SqlAccessDeniedError as exc:
+            if collected_queries is not None:
+                collected_queries.append(
+                    SqlEvidence(sql=sql, denied=True, error=str(exc))
+                )
+            return f"ERROR: {exc}"
         except SqlToolError as exc:
+            if collected_queries is not None:
+                collected_queries.append(
+                    SqlEvidence(sql=sql, denied=False, error=str(exc))
+                )
             return f"ERROR: {exc}"  # the model can read this and correct itself
+        if collected_queries is not None:
+            collected_queries.append(SqlEvidence.from_result(sql, result))
         return format_result(result)
 
     return [search_documents, query_database]
 
 
-@lru_cache
-def get_chat_model() -> BaseChatModel:
-    """Shared chat model for the agent (same reasoning as the other cached clients)."""
-    settings = get_settings()
-    if settings.llm_provider == "gemini":
-        from langchain_google_genai import ChatGoogleGenerativeAI
-
-        return ChatGoogleGenerativeAI(
-            model=settings.llm_model,
-            google_api_key=settings.llm_api_key,
-            timeout=600,
-        )
-
-    return ChatOpenAI(
-        base_url=settings.llm_base_url,
-        api_key=settings.llm_api_key,
-        model=settings.llm_model,
-        timeout=600,
-    )
-
-
 def build_agent(
     llm: BaseChatModel | None = None,
-    role: str = "mitarbeiter",
+    role: Role = "mitarbeiter",
     *,
     embeddings: EmbeddingClient | None = None,
     store_factory: Callable[[], VectorStore] | None = None,
     db_path: Path | None = None,
     collected_hits: list[Hit] | None = None,
+    collected_queries: list[SqlEvidence] | None = None,
     search_mode: SearchMode | None = None,
+    reference_date: date | None = None,
 ):
     """Build the graph for one request: agent -> (tools -> agent)* -> end."""
+    system_prompt = build_system_prompt(
+        role,
+        db_path=db_path,
+        reference_date=reference_date,
+    )
     tools = make_tools(
         role,
         embeddings=embeddings,
         store_factory=store_factory,
         db_path=db_path,
         collected_hits=collected_hits,
+        collected_queries=collected_queries,
         search_mode=search_mode,
     )
     chat_model = llm if llm is not None else get_chat_model()
@@ -178,7 +245,7 @@ def build_agent(
 
     async def agent(state: MessagesState) -> dict:
         reply = await llm_with_tools.ainvoke(
-            [SystemMessage(SYSTEM), *state["messages"]]
+            [SystemMessage(system_prompt), *state["messages"]]
         )
         return {"messages": [reply]}
 

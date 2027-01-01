@@ -1,8 +1,11 @@
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from functools import lru_cache
 from typing import Literal, Protocol
 
-from openai import AsyncOpenAI
+from langchain_core.language_models import BaseChatModel
+from langchain_openai import ChatOpenAI
+from openai import AsyncOpenAI, BadRequestError
 from pydantic import BaseModel
 
 from project_assistant.config import get_settings
@@ -14,8 +17,66 @@ class ChatMessage(BaseModel):
 
 
 class StreamDelta(BaseModel):
-    event: Literal["message", "reasoning"] = "message"
-    text: str
+    event: Literal["message", "reasoning", "usage"] = "message"
+    text: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+class UsageMeter:
+    """Accumulates LLM token usage and wall-clock latency across one request."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._started = clock()
+        self._input_tokens = 0
+        self._output_tokens = 0
+        self._has_usage = False
+
+    def record_tokens(
+        self, input_tokens: int | None, output_tokens: int | None
+    ) -> None:
+        if input_tokens is None and output_tokens is None:
+            return
+        self._has_usage = True
+        self._input_tokens += int(input_tokens or 0)
+        self._output_tokens += int(output_tokens or 0)
+
+    def record_message_usage(self, message: object) -> None:
+        """Extract token usage from a LangChain AIMessage across providers."""
+        usage = getattr(message, "usage_metadata", None)
+        if isinstance(usage, dict):
+            inp = usage.get("input_tokens")
+            out = usage.get("output_tokens")
+            if inp is not None or out is not None:
+                self.record_tokens(inp, out)
+                return
+
+        response_metadata = getattr(message, "response_metadata", None)
+        if isinstance(response_metadata, dict):
+            token_usage = response_metadata.get(
+                "token_usage"
+            ) or response_metadata.get("usage_metadata")
+            if isinstance(token_usage, dict):
+                inp = token_usage.get("prompt_tokens")
+                if inp is None:
+                    inp = token_usage.get("prompt_token_count")
+                out = token_usage.get("completion_tokens")
+                if out is None:
+                    out = token_usage.get("candidates_token_count")
+                self.record_tokens(inp, out)
+
+    @property
+    def input_tokens(self) -> int | None:
+        return self._input_tokens if self._has_usage else None
+
+    @property
+    def output_tokens(self) -> int | None:
+        return self._output_tokens if self._has_usage else None
+
+    @property
+    def latency_s(self) -> float:
+        return round(self._clock() - self._started, 3)
 
 
 class EmbeddingClient(Protocol):
@@ -119,12 +180,33 @@ class OpenAICompatibleClient:
     async def chat_stream(
         self, messages: list[ChatMessage]
     ) -> AsyncIterator[StreamDelta]:
-        stream = await self._client.chat.completions.create(
-            model=self._model,
-            messages=[message.model_dump() for message in messages],
-            stream=True,
-        )
+        payload = [message.model_dump() for message in messages]
+        try:
+            stream = await self._client.chat.completions.create(
+                model=self._model,
+                messages=payload,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+        except BadRequestError:
+            # Fallback for OpenAI-compatible servers that reject stream_options.
+            stream = await self._client.chat.completions.create(
+                model=self._model,
+                messages=payload,
+                stream=True,
+            )
         async for chunk in stream:
+            usage = getattr(chunk, "usage", None)
+            if usage is not None:
+                prompt_tokens = getattr(usage, "prompt_tokens", None)
+                completion_tokens = getattr(usage, "completion_tokens", None)
+                if prompt_tokens is not None or completion_tokens is not None:
+                    yield StreamDelta(
+                        event="usage",
+                        input_tokens=prompt_tokens,
+                        output_tokens=completion_tokens,
+                    )
+
             if not chunk.choices:
                 continue
 
@@ -153,4 +235,25 @@ def get_llm_client() -> LLMClient:
         base_url=settings.llm_base_url,
         model=settings.llm_model,
         api_key=settings.llm_api_key,
+    )
+
+
+@lru_cache
+def get_chat_model() -> BaseChatModel:
+    """Return the shared LangChain chat model used by the LangGraph agent."""
+    settings = get_settings()
+    if settings.llm_provider == "gemini":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(
+            model=settings.llm_model,
+            google_api_key=settings.llm_api_key,
+            timeout=600,
+        )
+
+    return ChatOpenAI(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        model=settings.llm_model,
+        timeout=600,
     )

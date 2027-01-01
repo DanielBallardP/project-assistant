@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
 import httpx
 import openai
@@ -15,7 +16,13 @@ from langgraph.errors import GraphRecursionError
 from pydantic import BaseModel, Field
 
 from project_assistant import prompts
-from project_assistant.agent import build_agent, get_chat_model
+from project_assistant.agent import build_agent
+from project_assistant.audit import (
+    AuditLogger,
+    AuditRecord,
+    AuditSqlQuery,
+    get_audit_logger,
+)
 from project_assistant.auth import (
     JwksTokenVerifier,
     UserContext,
@@ -27,6 +34,8 @@ from project_assistant.llm import (
     ChatMessage,
     EmbeddingClient,
     LLMClient,
+    UsageMeter,
+    get_chat_model,
     get_embedding_client,
     get_llm_client,
 )
@@ -40,6 +49,7 @@ from project_assistant.rag.answering import (
 from project_assistant.rag.retrieval import retrieve
 from project_assistant.rag.store import Hit, VectorStoreProtocol, build_vector_store
 from project_assistant.rate_limit import enforce_rate_limit
+from project_assistant.sql_tool import SqlEvidence
 
 STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
@@ -231,7 +241,19 @@ def create_app() -> FastAPI:
     ) -> UserContext:
         return user
 
-    @app.post("/chat", dependencies=[Depends(enforce_rate_limit)])
+    def _require_raw_chat_enabled(
+        settings: Annotated[Settings, Depends(get_settings)],
+    ) -> None:
+        if not settings.enable_raw_chat:
+            raise HTTPException(status_code=404, detail="Not Found")
+
+    @app.post(
+        "/chat",
+        dependencies=[
+            Depends(_require_raw_chat_enabled),
+            Depends(enforce_rate_limit),
+        ],
+    )
     async def chat(
         request: ChatRequest,
         llm: Annotated[LLMClient, Depends(get_llm_client)],
@@ -267,9 +289,41 @@ def create_app() -> FastAPI:
             Callable[[], VectorStoreProtocol], Depends(get_vector_store_factory)
         ],
         user: Annotated[UserContext, Depends(get_current_user)],
+        audit_logger: Annotated[AuditLogger, Depends(get_audit_logger)],
     ) -> StreamingResponse:
 
         async def event_source() -> AsyncIterator[str]:
+            request_id = str(uuid4())
+            meter = UsageMeter()
+
+            def _emit_audit(
+                *,
+                status: str,
+                retrieved_doc_ids: list[str] | None = None,
+                cited_doc_ids: list[str] | None = None,
+                unknown_doc_ids: list[str] | None = None,
+                abstained: bool = False,
+            ) -> None:
+                audit_logger.record(
+                    AuditRecord(
+                        request_id=request_id,
+                        auth_mode=user.auth_mode,
+                        subject=user.subject,
+                        role=user.role,
+                        mode="rag",
+                        model=settings.llm_model,
+                        search_mode=settings.search_mode,
+                        latency_s=meter.latency_s,
+                        input_tokens=meter.input_tokens,
+                        output_tokens=meter.output_tokens,
+                        retrieved_doc_ids=retrieved_doc_ids or [],
+                        cited_doc_ids=cited_doc_ids or [],
+                        unknown_doc_ids=unknown_doc_ids or [],
+                        abstained=abstained,
+                        status=status,  # type: ignore[arg-type]
+                    )
+                )
+
             try:
                 store = store_factory()
                 hits = await retrieve(
@@ -281,9 +335,11 @@ def create_app() -> FastAPI:
                 )
             except Exception:
                 logger.exception("Document retrieval failed")
+                _emit_audit(status="error")
                 yield sse("error", {"error": RETRIEVAL_ERROR})
                 return
 
+            retrieved_doc_ids = list(dict.fromkeys(hit.doc_id for hit in hits))
             yield sse(
                 "sources",
                 {"sources": [source.model_dump() for source in to_sources(hits)]},
@@ -293,6 +349,7 @@ def create_app() -> FastAPI:
                 # Nothing to ground an answer on, so the LLM is not called at all.
                 yield sse(None, {"token": ABSTAIN_ANSWER})
                 yield sse("citations", {"cited": [], "abstained": True})
+                _emit_audit(status="ok", abstained=True)
                 yield sse("done", {})
                 return
 
@@ -300,6 +357,9 @@ def create_app() -> FastAPI:
             try:
                 messages = build_messages(request.message, hits)
                 async for delta in llm.chat_stream(messages):
+                    if delta.event == "usage":
+                        meter.record_tokens(delta.input_tokens, delta.output_tokens)
+                        continue
                     if not delta.text:
                         continue
                     if delta.event == "reasoning":
@@ -309,6 +369,7 @@ def create_app() -> FastAPI:
                         yield sse(None, {"token": delta.text})
             except Exception:
                 logger.exception("LLM streaming failed")
+                _emit_audit(status="error", retrieved_doc_ids=retrieved_doc_ids)
                 yield sse("error", {"error": LLM_ERROR})
                 return
 
@@ -316,12 +377,20 @@ def create_app() -> FastAPI:
             cited, unknown = split_citations(answer, hits)
             if unknown:
                 logger.warning("Answer cites documents never retrieved: %s", unknown)
+            abstained = not cited and ABSTAIN_ANSWER in answer
             yield sse(
                 "citations",
                 {
                     "cited": cited,
-                    "abstained": not cited and ABSTAIN_ANSWER in answer,
+                    "abstained": abstained,
                 },
+            )
+            _emit_audit(
+                status="ok",
+                retrieved_doc_ids=retrieved_doc_ids,
+                cited_doc_ids=cited,
+                unknown_doc_ids=unknown,
+                abstained=abstained,
             )
             yield sse("done", {})
 
@@ -337,11 +406,55 @@ def create_app() -> FastAPI:
             Callable[[], VectorStoreProtocol], Depends(get_vector_store_factory)
         ],
         user: Annotated[UserContext, Depends(get_current_user)],
+        audit_logger: Annotated[AuditLogger, Depends(get_audit_logger)],
     ) -> StreamingResponse:
 
         async def event_source() -> AsyncIterator[str]:
+            request_id = str(uuid4())
+            meter = UsageMeter()
             collected_hits: list[Hit] = []
+            collected_queries: list[SqlEvidence] = []
             answer = ""
+
+            def _emit_audit(
+                *,
+                status: str,
+                cited_doc_ids: list[str] | None = None,
+                unknown_doc_ids: list[str] | None = None,
+                abstained: bool = False,
+            ) -> None:
+                audit_logger.record(
+                    AuditRecord(
+                        request_id=request_id,
+                        auth_mode=user.auth_mode,
+                        subject=user.subject,
+                        role=user.role,
+                        mode="agent",
+                        model=settings.llm_model,
+                        search_mode=settings.search_mode,
+                        latency_s=meter.latency_s,
+                        input_tokens=meter.input_tokens,
+                        output_tokens=meter.output_tokens,
+                        retrieved_doc_ids=list(
+                            dict.fromkeys(hit.doc_id for hit in collected_hits)
+                        ),
+                        cited_doc_ids=cited_doc_ids or [],
+                        unknown_doc_ids=unknown_doc_ids or [],
+                        abstained=abstained,
+                        sql_queries=[
+                            AuditSqlQuery(
+                                sql=q.sql,
+                                row_count=q.row_count,
+                                truncated=q.truncated,
+                                denied=q.denied,
+                                error=q.error,
+                            )
+                            for q in collected_queries
+                        ],
+                        status=status,  # type: ignore[arg-type]
+                    )
+                )
+
             try:
                 agent = build_agent(
                     chat_model,
@@ -349,7 +462,9 @@ def create_app() -> FastAPI:
                     embeddings=embeddings,
                     store_factory=store_factory,
                     collected_hits=collected_hits,
+                    collected_queries=collected_queries,
                     search_mode=settings.search_mode,
+                    reference_date=settings.effective_reference_date,
                 )
                 async for update in agent.astream(
                     {"messages": [("user", request.message)]},
@@ -362,27 +477,32 @@ def create_app() -> FastAPI:
                                 yield sse(
                                     "tool", {"name": message.name, "status": "done"}
                                 )
-                            elif message.tool_calls:
-                                for call in message.tool_calls:
-                                    yield sse(
-                                        "tool",
-                                        {"name": call["name"], "status": "start"},
-                                    )
                             else:
-                                text = _message_text(message.content)
-                                if text:
-                                    answer = text
+                                meter.record_message_usage(message)
+                                if message.tool_calls:
+                                    for call in message.tool_calls:
+                                        yield sse(
+                                            "tool",
+                                            {"name": call["name"], "status": "start"},
+                                        )
+                                else:
+                                    text = _message_text(message.content)
+                                    if text:
+                                        answer = text
             except GraphRecursionError:
                 logger.exception("Agent stopped at the recursion limit")
+                _emit_audit(status="recursion_limit")
                 yield sse("error", {"error": AGENT_LIMIT_ERROR})
                 return
             except Exception:
                 logger.exception("Agent run failed")
+                _emit_audit(status="error")
                 yield sse("error", {"error": LLM_ERROR})
                 return
 
             if not answer:
                 logger.error("Agent finished without an answer")
+                _emit_audit(status="error")
                 yield sse("error", {"error": LLM_ERROR})
                 return
 
@@ -394,9 +514,21 @@ def create_app() -> FastAPI:
             cited, unknown = split_citations(answer, collected_hits)
             if unknown:
                 logger.warning("Answer cites documents never retrieved: %s", unknown)
+            abstained = not cited and ABSTAIN_ANSWER in answer
             yield sse(
                 "citations",
-                {"cited": cited, "abstained": not cited and ABSTAIN_ANSWER in answer},
+                {"cited": cited, "abstained": abstained},
+            )
+            if collected_queries:
+                yield sse(
+                    "db_evidence",
+                    {"queries": [q.model_dump() for q in collected_queries]},
+                )
+            _emit_audit(
+                status="ok",
+                cited_doc_ids=cited,
+                unknown_doc_ids=unknown,
+                abstained=abstained,
             )
             yield sse("done", {})
 

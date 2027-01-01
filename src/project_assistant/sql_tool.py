@@ -1,12 +1,15 @@
 import sqlite3
 import time
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from project_assistant.auth import Role
+
+SQL_EVIDENCE_MAX_PREVIEW_ROWS = 20
 
 _ALLOWED_ACTIONS = {
     sqlite3.SQLITE_SELECT,
@@ -56,6 +59,30 @@ class QueryResult(BaseModel):
     columns: list[str]
     rows: list[list[Any]]
     truncated: bool
+
+
+class SqlEvidence(BaseModel):
+    """Structured proof of one SQL execution for SSE provenance and auditing."""
+
+    sql: str
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+    denied: bool = False
+    error: str | None = None
+
+    @classmethod
+    def from_result(cls, sql: str, result: QueryResult) -> "SqlEvidence":
+        preview = result.rows[:SQL_EVIDENCE_MAX_PREVIEW_ROWS]
+        return cls(
+            sql=sql,
+            columns=list(result.columns),
+            rows=preview,
+            row_count=len(result.rows),
+            truncated=result.truncated
+            or len(result.rows) > SQL_EVIDENCE_MAX_PREVIEW_ROWS,
+        )
 
 
 def make_authorizer(
@@ -137,3 +164,48 @@ def run_query(
         rows=[list(row) for row in fetched[:max_rows]],
         truncated=len(fetched) > max_rows,
     )
+
+
+@lru_cache(maxsize=32)
+def _introspect_schema_cached(
+    resolved_path: str, mtime_ns: int, role: Role
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    denied_for_role = ROLE_DENIED_COLUMNS[role]
+    conn = sqlite3.connect(f"{Path(resolved_path).as_uri()}?mode=ro", uri=True)
+    try:
+        tables = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                "ORDER BY rowid"
+            ).fetchall()
+        ]
+        schema: list[tuple[str, tuple[str, ...]]] = []
+        for table in tables:
+            quoted = table.replace('"', '""')
+            rows = conn.execute(f'PRAGMA table_info("{quoted}")').fetchall()
+            visible_cols = tuple(
+                str(col[1])
+                for col in rows
+                if (table.lower(), str(col[1]).lower()) not in denied_for_role
+            )
+            if visible_cols:
+                schema.append((table, visible_cols))
+        return tuple(schema)
+    finally:
+        conn.close()
+
+
+def introspect_schema(db_path: Path, role: Role) -> list[tuple[str, list[str]]]:
+    """Return role-filtered (table, columns) metadata from SQLite, cached by mtime.
+
+    Returns an empty list if db_path does not exist (e.g. offline unit tests).
+    """
+    if role not in ROLE_DENIED_COLUMNS:
+        raise ValueError(f"Unknown role: {role}")
+    if not db_path.exists():
+        return []
+    resolved = db_path.resolve()
+    cached = _introspect_schema_cached(str(resolved), resolved.stat().st_mtime_ns, role)
+    return [(table, list(cols)) for table, cols in cached]
