@@ -57,6 +57,7 @@ class Settings(BaseSettings):
         ""  # optional local mock_oidc.py token endpoint for UI switcher
     )
     rate_limit_per_minute: int = Field(default=0, ge=0)
+    enable_raw_chat: bool = False  # /chat bypasses RAG/RBAC; disabled unless explicitly enabled
     audit_log_path: str = ""  # optional JSONL audit log file (structured logger always active)
     reference_date: date | None = None  # defaults to date.today() when unset
     domain_context_path: str = ""  # optional override for data/domain_context.yaml

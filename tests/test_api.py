@@ -162,8 +162,26 @@ def test_health_llm_returns_model_ids_without_server():
     assert response.json() == ["test-model-1", "test-model-2"]
 
 
-def test_chat_returns_answer_from_llm(fake_llm):
+def test_chat_is_disabled_by_default_in_demo_and_entra_modes(fake_llm):
+    for settings in (
+        Settings(_env_file=None, auth_mode="demo"),
+        make_entra_settings(),
+    ):
+        app = create_app()
+        app.dependency_overrides[get_settings] = lambda s=settings: s
+        app.dependency_overrides[get_llm_client] = lambda: fake_llm
+        client = TestClient(app)
+
+        response = client.post("/chat", json={"message": "Hallo"})
+        assert response.status_code == 404
+        assert fake_llm.received == []
+
+
+def test_chat_returns_answer_from_llm_when_enabled(fake_llm):
     app = create_app()
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, enable_raw_chat=True
+    )
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
     client = TestClient(app)
 
@@ -174,8 +192,11 @@ def test_chat_returns_answer_from_llm(fake_llm):
     assert fake_llm.received[-1].role == "user"
 
 
-def test_chat_with_empty_message_returns_422(fake_llm):
+def test_chat_with_empty_message_returns_422_when_enabled(fake_llm):
     app = create_app()
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, enable_raw_chat=True
+    )
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
     client = TestClient(app)
 
@@ -638,7 +659,9 @@ def test_entra_mode_requires_bearer_token_on_all_protected_endpoints(
     fake_llm, method, path, body
 ):
     app = create_app()
-    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings(
+        enable_raw_chat=True
+    )
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
     app.dependency_overrides[get_chat_model] = lambda: FakeToolModel(
         responses=[AIMessage("darf nicht laufen")]
@@ -777,7 +800,9 @@ def test_entra_mode_allows_projektleitung_on_chat_and_agent(fake_llm):
         responses=[tool_call("search_documents", {"query": "x"}), AIMessage("ok")]
     )
     app = create_app()
-    app.dependency_overrides[get_settings] = lambda: make_entra_settings()
+    app.dependency_overrides[get_settings] = lambda: make_entra_settings(
+        enable_raw_chat=True
+    )
     app.dependency_overrides[get_token_verifier] = lambda: verifier
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
     app.dependency_overrides[get_chat_model] = lambda: model
@@ -975,3 +1000,56 @@ def test_agent_stream_emits_audit_record_on_recursion_limit(monkeypatch):
 
     assert len(audit.records) == 1
     assert audit.records[0].status == "recursion_limit"
+
+
+def test_chat_stream_and_agent_stream_record_token_usage_in_audit():
+    class MeteredLLM:
+        async def chat(self, messages):
+            return ""
+
+        async def chat_stream(self, messages):
+            yield StreamDelta(event="message", text="Antwort [DOC-1].")
+            yield StreamDelta(event="usage", input_tokens=110, output_tokens=22)
+
+    audit = FakeAuditLogger()
+    app = create_app()
+    app.dependency_overrides[get_llm_client] = lambda: MeteredLLM()
+    app.dependency_overrides[get_audit_logger] = lambda: audit
+    install_fake_rag(app)
+    client = TestClient(app)
+
+    res_rag = client.post("/chat/stream", json={"message": "Frage"})
+    assert res_rag.status_code == 200
+    assert audit.records[-1].input_tokens == 110
+    assert audit.records[-1].output_tokens == 22
+
+    model = FakeToolModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_documents", "args": {"query": "x"}, "id": "c1"}
+                ],
+                usage_metadata={
+                    "input_tokens": 100,
+                    "output_tokens": 15,
+                    "total_tokens": 115,
+                },
+            ),
+            AIMessage(
+                content="Ergebnis [DOC-1].",
+                usage_metadata={
+                    "input_tokens": 250,
+                    "output_tokens": 35,
+                    "total_tokens": 285,
+                },
+            ),
+        ]
+    )
+    app.dependency_overrides[get_chat_model] = lambda: model
+
+    res_agent = client.post("/agent/stream", json={"message": "Frage"})
+    assert res_agent.status_code == 200
+    assert audit.records[-1].mode == "agent"
+    assert audit.records[-1].input_tokens == 350
+    assert audit.records[-1].output_tokens == 50

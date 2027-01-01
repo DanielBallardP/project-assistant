@@ -164,6 +164,8 @@ To run against Google Gemini (e.g. on Google Cloud Run in `europe-west1` with `m
 | SELECT-only SQL & column RBAC | `sql_tool.py`: statement check, read-only connection, per-role authorizer allow-list + column deny-list (`budget_eur`, `kosten_eur` for `mitarbeiter`; blocks `sqlite_master`), one statement, row limit, timeout | writes, `ATTACH`/`PRAGMA`, schema scraping, unauthorized financial column reads, runaway queries |
 | Context is data | system prompt and a structural test | instructions hidden in documents (model behaviour is not covered by the evaluation yet) |
 | Generic client errors | both streaming endpoints | leaking internal error details |
+| Raw `/chat` disabled by default | `main.py` (`PA_ENABLE_RAW_CHAT=false`) | bypassing retrieval, RBAC, abstention, and citation verification |
+| Structured audit trail & token metering | `audit.py` + `llm.py` (`UsageMeter`) on `/chat/stream` and `/agent/stream` | opaque model behavior or unaccounted access (logs identity, role, docs/SQL accessed, citations, tokens, latency) |
 
 ## Evaluation
 
