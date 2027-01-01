@@ -32,6 +32,7 @@ def test_api_enforces_rate_limit_per_forwarded_ip(fake_llm):
     app.dependency_overrides[get_settings] = lambda: Settings(
         _env_file=None,
         auth_mode="demo",
+        enable_raw_chat=True,
         rate_limit_per_minute=2,
     )
     app.dependency_overrides[get_llm_client] = lambda: fake_llm

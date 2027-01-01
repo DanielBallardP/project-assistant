@@ -9,14 +9,17 @@ import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import BaseModel, Field
 
 from project_assistant.auth import Role
 from project_assistant.config import get_settings
-from project_assistant.llm import EmbeddingClient, get_embedding_client
+from project_assistant.llm import (
+    EmbeddingClient,
+    get_chat_model,
+    get_embedding_client,
+)
 from project_assistant.rag.answering import ABSTAIN_ANSWER, build_context
 from project_assistant.rag.retrieval import retrieve
 from project_assistant.rag.store import Hit, SearchMode, VectorStore
@@ -208,27 +211,6 @@ def make_tools(
         return format_result(result)
 
     return [search_documents, query_database]
-
-
-@lru_cache
-def get_chat_model() -> BaseChatModel:
-    """Shared chat model for the agent (same reasoning as the other cached clients)."""
-    settings = get_settings()
-    if settings.llm_provider == "gemini":
-        from langchain_google_genai import ChatGoogleGenerativeAI
-
-        return ChatGoogleGenerativeAI(
-            model=settings.llm_model,
-            google_api_key=settings.llm_api_key,
-            timeout=600,
-        )
-
-    return ChatOpenAI(
-        base_url=settings.llm_base_url,
-        api_key=settings.llm_api_key,
-        model=settings.llm_model,
-        timeout=600,
-    )
 
 
 def build_agent(

@@ -1,11 +1,19 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from langchain_core.messages import AIMessage
+from openai import BadRequestError
 
-from project_assistant import llm
+from project_assistant import agent, llm
 from project_assistant.config import Settings
-from project_assistant.llm import OpenAICompatibleEmbeddings
+from project_assistant.llm import (
+    ChatMessage,
+    OpenAICompatibleClient,
+    OpenAICompatibleEmbeddings,
+    UsageMeter,
+)
 
 
 class FakeEmbeddingsResource:
@@ -175,3 +183,95 @@ def test_get_embedding_client_uses_dedicated_embedding_endpoint_and_key(
         }
     finally:
         llm.get_embedding_client.cache_clear()
+
+
+def test_get_chat_model_is_unified_in_llm_module() -> None:
+    assert agent.get_chat_model is llm.get_chat_model
+
+
+def test_usage_meter_accumulates_tokens_and_latency() -> None:
+    now = 10.0
+    meter = UsageMeter(clock=lambda: now)
+
+    assert meter.input_tokens is None
+    assert meter.output_tokens is None
+
+    meter.record_message_usage(
+        AIMessage(
+            content="",
+            usage_metadata={"input_tokens": 120, "output_tokens": 15, "total_tokens": 135},
+        )
+    )
+    meter.record_message_usage(
+        AIMessage(
+            content="Fertig.",
+            response_metadata={
+                "token_usage": {"prompt_tokens": 180, "completion_tokens": 25}
+            },
+        )
+    )
+    now = 11.234
+
+    assert meter.input_tokens == 300
+    assert meter.output_tokens == 40
+    assert meter.latency_s == 1.234
+
+
+def test_openai_compatible_chat_stream_emits_usage_and_falls_back_on_bad_request() -> (
+    None
+):
+    async def fake_chunks():
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="Hallo"))],
+            usage=None,
+        )
+        yield SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=42, completion_tokens=7),
+        )
+
+    calls: list[dict[str, object]] = []
+
+    class FakeCompletions:
+        def __init__(self, fail_stream_options: bool = False) -> None:
+            self._fail_stream_options = fail_stream_options
+
+        async def create(self, **kwargs: object):
+            calls.append(kwargs)
+            if self._fail_stream_options and "stream_options" in kwargs:
+                request = httpx.Request("POST", "http://llm.test/v1/chat/completions")
+                response = httpx.Response(400, request=request)
+                raise BadRequestError(
+                    "stream_options unsupported", response=response, body=None
+                )
+            return fake_chunks()
+
+    async def run_test() -> None:
+        client = OpenAICompatibleClient(base_url="http://llm.test/v1", model="m")
+        client._client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions())
+        )
+        deltas = [
+            d
+            async for d in client.chat_stream([ChatMessage(role="user", content="Hi")])
+        ]
+        assert any(d.event == "message" and d.text == "Hallo" for d in deltas)
+        assert any(
+            d.event == "usage" and d.input_tokens == 42 and d.output_tokens == 7
+            for d in deltas
+        )
+        assert calls[0]["stream_options"] == {"include_usage": True}
+
+        calls.clear()
+        client._client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions(fail_stream_options=True))
+        )
+        fallback_deltas = [
+            d
+            async for d in client.chat_stream([ChatMessage(role="user", content="Hi")])
+        ]
+        assert any(d.event == "message" and d.text == "Hallo" for d in fallback_deltas)
+        assert len(calls) == 2
+        assert "stream_options" not in calls[1]
+
+    asyncio.run(run_test())
