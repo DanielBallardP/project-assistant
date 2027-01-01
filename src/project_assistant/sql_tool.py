@@ -4,9 +4,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from project_assistant.auth import Role
+
+SQL_EVIDENCE_MAX_PREVIEW_ROWS = 20
 
 _ALLOWED_ACTIONS = {
     sqlite3.SQLITE_SELECT,
@@ -56,6 +58,30 @@ class QueryResult(BaseModel):
     columns: list[str]
     rows: list[list[Any]]
     truncated: bool
+
+
+class SqlEvidence(BaseModel):
+    """Structured proof of one SQL execution for SSE provenance and auditing."""
+
+    sql: str
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+    denied: bool = False
+    error: str | None = None
+
+    @classmethod
+    def from_result(cls, sql: str, result: QueryResult) -> "SqlEvidence":
+        preview = result.rows[:SQL_EVIDENCE_MAX_PREVIEW_ROWS]
+        return cls(
+            sql=sql,
+            columns=list(result.columns),
+            rows=preview,
+            row_count=len(result.rows),
+            truncated=result.truncated
+            or len(result.rows) > SQL_EVIDENCE_MAX_PREVIEW_ROWS,
+        )
 
 
 def make_authorizer(

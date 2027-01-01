@@ -16,4 +16,5 @@ data/qdrant*/
 raw_*.txt
 body.json
 data/project.db
+data/audit.jsonl
 evals/results/

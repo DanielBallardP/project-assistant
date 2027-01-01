@@ -11,6 +11,7 @@ from project_assistant import agent as agent_module
 from project_assistant.agent import build_agent
 from project_assistant.rag.answering import ABSTAIN_ANSWER
 from project_assistant.rag.store import Hit
+from project_assistant.sql_tool import SQL_EVIDENCE_MAX_PREVIEW_ROWS, SqlEvidence
 
 
 class FakeToolModel(FakeMessagesListChatModel):
@@ -246,3 +247,49 @@ def test_model_cannot_escalate_role_on_query_database(project_db):
     result = run(model, build={"role": "mitarbeiter"})
 
     assert "1850000" not in tool_message(result).content
+
+
+def test_sql_evidence_collects_success_denied_and_truncated_queries(tmp_path, monkeypatch):
+    path = tmp_path / "many.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE projekte (id TEXT PRIMARY KEY, name TEXT, budget_eur REAL);"
+    )
+    conn.executemany(
+        "INSERT INTO projekte VALUES (?, ?, ?)",
+        [(f"P-{i:02d}", f"Projekt {i}", 1000.0 * i) for i in range(25)],
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(agent_module, "DB_PATH", path)
+
+    evidence: list[SqlEvidence] = []
+    model = FakeToolModel(
+        responses=[
+            tool_call(
+                "query_database",
+                {"sql": "SELECT id, name FROM projekte ORDER BY id"},
+                call_id="c1",
+            ),
+            tool_call(
+                "query_database",
+                {"sql": "SELECT budget_eur FROM projekte"},
+                call_id="c2",
+            ),
+            AIMessage("Fertig."),
+        ]
+    )
+
+    run(model, build={"role": "mitarbeiter", "collected_queries": evidence})
+
+    assert len(evidence) == 2
+    assert evidence[0].columns == ["id", "name"]
+    assert evidence[0].row_count == 25
+    assert len(evidence[0].rows) == SQL_EVIDENCE_MAX_PREVIEW_ROWS
+    assert evidence[0].truncated is True
+    assert evidence[0].denied is False
+    assert evidence[0].error is None
+
+    assert evidence[1].denied is True
+    assert evidence[1].error and evidence[1].error.startswith("Access denied:")
+    assert evidence[1].rows == []
