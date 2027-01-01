@@ -1,5 +1,7 @@
 import asyncio
+import inspect
 import sqlite3
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -8,7 +10,7 @@ from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 
 from project_assistant import agent as agent_module
-from project_assistant.agent import build_agent
+from project_assistant.agent import build_agent, build_system_prompt
 from project_assistant.rag.answering import ABSTAIN_ANSWER
 from project_assistant.rag.store import Hit
 from project_assistant.sql_tool import SQL_EVIDENCE_MAX_PREVIEW_ROWS, SqlEvidence
@@ -138,8 +140,45 @@ def test_endless_tool_loop_stops_at_the_recursion_limit(project_db):
         run(model, recursion_limit=6)
 
 
-def test_system_prompt_contains_the_shared_abstain_sentence():
-    assert ABSTAIN_ANSWER in agent_module.SYSTEM
+def test_system_prompt_contains_the_shared_abstain_sentence(project_db):
+    prompt = build_system_prompt(
+        "mitarbeiter", db_path=project_db, reference_date=date(2026, 11, 20)
+    )
+    assert ABSTAIN_ANSWER in prompt
+    assert "20.11.2026" in prompt
+    assert "Umsatz" in prompt
+
+
+def test_system_prompt_hides_restricted_columns_for_mitarbeiter_only(project_db):
+    mitarbeiter_prompt = build_system_prompt(
+        "mitarbeiter", db_path=project_db, reference_date=date(2026, 11, 20)
+    )
+    projektleitung_prompt = build_system_prompt(
+        "projektleitung", db_path=project_db, reference_date=date(2026, 11, 20)
+    )
+
+    assert "projekte(id, name)" in mitarbeiter_prompt
+    assert "budget_eur" not in mitarbeiter_prompt
+    assert "kosten_eur" not in mitarbeiter_prompt
+
+    assert "projekte(id, name, budget_eur)" in projektleitung_prompt
+    assert "budget_eur = geplantes Projektbudget, kein Umsatz" in projektleitung_prompt
+    assert "kosten_eur" in projektleitung_prompt
+
+
+def test_system_prompt_uses_dynamic_reference_date_and_no_hardcoded_schema():
+    source = inspect.getsource(agent_module)
+    assert "20.11.2026" not in source
+    assert "budget_eur" not in source
+    assert "kosten_eur" not in source
+
+    prompt_today = build_system_prompt("mitarbeiter")
+    assert date.today().strftime("%d.%m.%Y") in prompt_today
+
+    prompt_custom = build_system_prompt(
+        "mitarbeiter", reference_date=date(2027, 3, 15)
+    )
+    assert "15.03.2027" in prompt_custom
 
 
 def test_search_tool_uses_the_role_given_by_the_server(monkeypatch):

@@ -7,6 +7,7 @@ from project_assistant.sql_tool import (
     ACCESS_DENIED_MESSAGE,
     SqlAccessDeniedError,
     SqlToolError,
+    introspect_schema,
     run_query,
 )
 
@@ -196,3 +197,38 @@ def test_system_schema_tables_are_blocked_for_all_roles(db_path, sql):
 def test_unknown_role_is_rejected_before_querying(db_path):
     with pytest.raises(ValueError, match="Unknown role"):
         run_query("SELECT id FROM projekte", db_path=db_path, role="admin")  # type: ignore[arg-type]
+
+
+def test_introspect_schema_filters_restricted_columns_by_role(db_path):
+    mitarbeiter_schema = dict(introspect_schema(db_path, "mitarbeiter"))
+    projektleitung_schema = dict(introspect_schema(db_path, "projektleitung"))
+
+    assert mitarbeiter_schema == {
+        "projekte": ["id", "name"],
+        "material": ["id", "projekt_id", "bezeichnung"],
+    }
+    assert projektleitung_schema == {
+        "projekte": ["id", "name", "budget_eur"],
+        "material": ["id", "projekt_id", "bezeichnung", "kosten_eur"],
+    }
+
+
+def test_introspect_schema_returns_empty_when_db_missing(tmp_path):
+    assert introspect_schema(tmp_path / "does_not_exist.db", "mitarbeiter") == []
+
+
+def test_introspect_schema_adapts_when_database_changes(db_path):
+    import os
+
+    assert "kunden" not in dict(introspect_schema(db_path, "mitarbeiter"))
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE kunden (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.commit()
+    conn.close()
+    # Bump mtime explicitly so fast filesystems observe a distinct mtime_ns.
+    stat = db_path.stat()
+    os.utime(db_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+
+    updated = dict(introspect_schema(db_path, "mitarbeiter"))
+    assert updated["kunden"] == ["id", "name"]

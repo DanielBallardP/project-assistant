@@ -1,3 +1,4 @@
+from datetime import date
 from functools import lru_cache
 from typing import Literal
 
@@ -57,6 +58,8 @@ class Settings(BaseSettings):
     )
     rate_limit_per_minute: int = Field(default=0, ge=0)
     audit_log_path: str = ""  # optional JSONL audit log file (structured logger always active)
+    reference_date: date | None = None  # defaults to date.today() when unset
+    domain_context_path: str = ""  # optional override for data/domain_context.yaml
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> "Settings":
@@ -107,6 +110,10 @@ class Settings(BaseSettings):
         if self.entra_client_id:
             return self.entra_client_id
         return "project-assistant-dev" if self.enable_mock_oidc else ""
+
+    @property
+    def effective_reference_date(self) -> date:
+        return self.reference_date or date.today()
 
     @property
     def effective_entra_api_scope(self) -> str:
